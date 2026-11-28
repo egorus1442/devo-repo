@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "slug": "__SLUG__",
+  "name": "__NAME__",
+  "description": "__DESCRIPTION__",
+  "input": {
+    "type": "object",
+    "properties": {
+      "text": { "type": "string", "title": "Текст", "description": "Любой текст — агент вернёт его обратно" },
+      "file": { "type": "string", "format": "file", "title": "Файл (необязательно)", "description": "txt, docx или pdf" }
+    },
+    "required": ["text"]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "result": { "type": "string", "title": "Результат" },
+      "resultFile": { "type": "string", "format": "file", "title": "Файл с результатом" }
+    }
+  },
+  "secrets": [],
+  "limits": { "cpu": 0.5, "memoryMb": 512, "runTimeoutSec": 300 }
+}

@@ -1,0 +1,66 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://devo.local/schemas/office-agent.json",
+  "title": "Манифест агента Devo Офис",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "slug", "name", "description", "input", "output"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "const": 1 },
+    "slug": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,47}$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "description": { "type": "string", "maxLength": 1000 },
+    "input": { "$ref": "#/definitions/objectSchema" },
+    "output": { "$ref": "#/definitions/objectSchema" },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "description"],
+        "properties": {
+          "key": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{1,63}$" },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu": { "type": "number", "exclusiveMinimum": 0, "maximum": 8 },
+        "memoryMb": { "type": "integer", "minimum": 64, "maximum": 8192 },
+        "runTimeoutSec": { "type": "integer", "minimum": 1, "maximum": 3600 }
+      }
+    }
+  },
+  "definitions": {
+    "objectSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "properties"],
+      "properties": {
+        "type": { "const": "object" },
+        "properties": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/definitions/field" }
+        },
+        "required": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["string", "number", "integer", "boolean", "array", "object"] },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "format": { "type": "string" },
+        "enum": { "type": "array", "items": { "type": "string" } },
+        "items": { "$ref": "#/definitions/field" },
+        "default": {}
+      }
+    }
+  }
+}

@@ -1,0 +1,76 @@
+# lint + unit + acceptance всех агентов при изменении packages/*, template/*, Dockerfile.agent;
+# при изменении только agents/<slug> проверяются только затронутые агенты.
+image: node:22
+
+stages: [check, acceptance]
+
+variables:
+  npm_config_cache: "$CI_PROJECT_DIR/.npm"
+
+default:
+  cache:
+    key:
+      files: [package-lock.json]
+    paths: [.npm]
+
+.shared_changes: &shared_changes
+  - packages/**/*
+  - template/**/*
+  - Dockerfile.agent
+  - package.json
+  - package-lock.json
+  - scripts/**/*
+  - .gitlab-ci.yml
+
+.install: &install
+  - npm ci
+  - npm run build
+
+lint-unit:
+  stage: check
+  script:
+    - *install
+    - npm run lint
+    - npm test
+    - npm run validate:all
+  rules:
+    - changes: *shared_changes
+    - changes: [agents/**/*]
+
+acceptance-all:
+  stage: acceptance
+  needs: [lint-unit]
+  script:
+    - *install
+    - npm run test:acceptance:all
+  artifacts:
+    when: always
+    paths: [agents/*/acceptance-report.json]
+  rules:
+    - changes: *shared_changes
+
+# Шаблон должен проходить приёмку «из коробки»: создаём временного агента и проверяем его.
+template-smoke:
+  stage: acceptance
+  needs: [lint-unit]
+  script:
+    - *install
+    - node packages/agent-sdk/bin/office-agent.mjs create ci-smoke --name "CI" --description "smoke"
+    - node packages/agent-sdk/bin/office-agent.mjs validate --dir agents/ci-smoke
+    - node packages/agent-sdk/bin/office-agent.mjs test:acceptance --dir agents/ci-smoke
+  rules:
+    - changes: *shared_changes
+
+acceptance-changed:
+  stage: acceptance
+  needs: [lint-unit]
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - *install
+    - node scripts/each-agent.mjs test:acceptance --changed
+  artifacts:
+    when: always
+    paths: [agents/*/acceptance-report.json]
+  rules:
+    - changes: [agents/**/*]

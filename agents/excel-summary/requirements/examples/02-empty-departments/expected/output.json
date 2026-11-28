@@ -1,0 +1,20 @@
+{
+  "summary": [
+    {
+      "department": "Склад",
+      "total": 15000.5,
+      "count": 2
+    },
+    {
+      "department": "Без отдела",
+      "total": 7000,
+      "count": 1
+    },
+    {
+      "department": "Бухгалтерия",
+      "total": 4000,
+      "count": 1
+    }
+  ],
+  "skipped": 2
+}

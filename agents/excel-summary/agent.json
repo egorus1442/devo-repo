@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "slug": "excel-summary",
+  "name": "Сводка по отделам",
+  "description": "Из выгрузки Excel или CSV считает суммы и количество операций по отделам и собирает отчёт в docx",
+  "input": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "format": "file",
+        "title": "Выгрузка",
+        "description": "Файл xlsx или csv с колонками «Отдел» и «Сумма»"
+      }
+    },
+    "required": ["file"]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "report": { "type": "string", "format": "file", "title": "Отчёт (docx)" },
+      "summary": { "type": "array", "title": "Сводка по отделам", "items": { "type": "object" } },
+      "skipped": { "type": "integer", "title": "Пропущено строк" },
+      "insight": { "type": "string", "title": "Короткий вывод" }
+    }
+  },
+  "secrets": [],
+  "limits": { "cpu": 0.5, "memoryMb": 512, "runTimeoutSec": 300 }
+}

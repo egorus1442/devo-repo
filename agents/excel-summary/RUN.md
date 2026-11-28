@@ -1,0 +1,29 @@
+# Как запустить и проверить
+
+Все команды — из папки агента `agents/excel-summary/` репозитория `office-agents`.
+
+```bash
+npm install                      # один раз, в корне репозитория
+npx office-agent validate        # манифест, requirements/, запрещённые импорты
+npm test                         # юнит-тесты
+npx office-agent test:acceptance # приёмка по requirements/examples, отчёт acceptance-report.json
+npx office-agent dev             # агент на :8080 и UI (vite) на :5173
+```
+
+Ключи для локальной разработки кладите в `.env.local` (в git не попадает):
+`OFFICE_LLM_URL`, `OFFICE_AGENT_TOKEN` и секреты из `agent.json`.
+
+## Проверка вручную
+
+Агент слушает порт `8080` (`PORT` меняет порт, `DATA_DIR` — каталог прогонов).
+
+```bash
+curl -s localhost:8080/health
+curl -s -F text=привет localhost:8080/runs           # {"runId":"..."}
+curl -s localhost:8080/runs/<runId>                  # status, progress, output
+```
+
+Файловое поле отправляется как файл: `curl -F file=@note.txt -F text=привет localhost:8080/runs`.
+UI: `http://localhost:8080/ui/` после `npx office-agent build`.
+
+Добавили нового агента — выполните `npm install` в корне, чтобы обновился `package-lock.json`.

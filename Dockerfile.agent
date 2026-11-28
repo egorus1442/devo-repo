@@ -1,0 +1,37 @@
+# Общий образ агента: docker build -f Dockerfile.agent --build-arg AGENT_SLUG=<slug> -t office-agent-<slug>:<tag> .
+# Запуск: --read-only --tmpfs /tmp -v <том>:/data -p 127.0.0.1:<port>:8080
+ARG AGENT_SLUG
+
+FROM node:22-slim AS build
+ARG AGENT_SLUG
+WORKDIR /repo
+ENV CI=true
+
+# Весь репозиторий целиком: npm ci проверяет lock по всем workspace-пакетам.
+COPY . .
+RUN test -f "agents/${AGENT_SLUG}/agent.json" || (echo "Нет агента ${AGENT_SLUG}" && exit 1)
+RUN npm ci
+RUN npm run build -w @office/agent-sdk -w @office/office-ui \
+ && npm run build -w "@agents/${AGENT_SLUG}"
+# В образе остаются только прод-зависимости (workspace-пакеты — симлинки на /repo/packages).
+RUN npm prune --omit=dev
+
+FROM node:22-slim
+ARG AGENT_SLUG
+ENV NODE_ENV=production \
+    PORT=8080 \
+    DATA_DIR=/data \
+    AGENT_SLUG=${AGENT_SLUG}
+WORKDIR /repo/agents/${AGENT_SLUG}
+
+COPY --from=build --chown=1000:1000 /repo/node_modules /repo/node_modules
+COPY --from=build --chown=1000:1000 /repo/packages /repo/packages
+COPY --from=build --chown=1000:1000 /repo/package.json /repo/package.json
+COPY --from=build --chown=1000:1000 /repo/agents/${AGENT_SLUG} /repo/agents/${AGENT_SLUG}
+
+# /data — том агента (прогоны); единственное место записи, кроме /tmp.
+RUN mkdir -p /data && chown 1000:1000 /data
+VOLUME ["/data"]
+USER 1000:1000
+EXPOSE 8080
+CMD ["node", "dist/handler.js"]

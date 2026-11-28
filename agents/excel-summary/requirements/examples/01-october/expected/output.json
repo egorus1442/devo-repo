@@ -1,0 +1,19 @@
+{
+  "summary": [
+    {
+      "department": "Продажи",
+      "total": 275000,
+      "count": 3
+    },
+    {
+      "department": "ИТ",
+      "total": 122000.25,
+      "count": 3
+    },
+    {
+      "department": "Маркетинг",
+      "total": 60000.5,
+      "count": 2
+    }
+  ]
+}
