@@ -1,0 +1,96 @@
+# lint + unit + acceptance всех агентов при изменении packages/*, template/*, Dockerfile.agent;
+# при изменении только agents/<slug> проверяются только затронутые агенты.
+name: ci
+
+on: push
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      shared: ${{ steps.filter.outputs.shared }}
+      agents: ${{ steps.filter.outputs.agents }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            shared:
+              - 'packages/**'
+              - 'template/**'
+              - 'Dockerfile.agent'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'scripts/**'
+              - '.github/workflows/**'
+            agents:
+              - 'agents/**'
+
+  lint-unit:
+    needs: changes
+    if: needs.changes.outputs.shared == 'true' || needs.changes.outputs.agents == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - run: npm run lint
+      - run: npm test
+      - run: npm run validate:all
+
+  acceptance-all:
+    needs: [changes, lint-unit]
+    if: needs.changes.outputs.shared == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:acceptance:all
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-all
+          path: agents/*/acceptance-report.json
+          if-no-files-found: ignore
+
+  # Шаблон должен проходить приёмку «из коробки»: создаём временного агента и проверяем его.
+  template-smoke:
+    needs: [changes, lint-unit]
+    if: needs.changes.outputs.shared == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - run: node packages/agent-sdk/bin/office-agent.mjs create ci-smoke --name "CI" --description "smoke"
+      - run: node packages/agent-sdk/bin/office-agent.mjs validate --dir agents/ci-smoke
+      - run: node packages/agent-sdk/bin/office-agent.mjs test:acceptance --dir agents/ci-smoke
+
+  acceptance-changed:
+    needs: [changes, lint-unit]
+    if: needs.changes.outputs.agents == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/each-agent.mjs test:acceptance --changed
+        env:
+          CI_COMMIT_BEFORE_SHA: ${{ github.event.before }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-changed
+          path: agents/*/acceptance-report.json
+          if-no-files-found: ignore

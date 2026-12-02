@@ -52,13 +52,24 @@ export interface RunRecord {
   updatedAt: string;
 }
 
+/** Часть сообщения; картинка — data URL (`data:image/png;base64,...`), например страница скана. */
+export type ChatContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
-  content: string;
+  content: string | ChatContentPart[];
 }
 
+/**
+ * Уровень модели; конкретную модель за уровнем выбирает платформа.
+ * - `fast` (по умолчанию) — короткие ответы, извлечение полей, классификация, простые тексты.
+ * - `smart` — сложные рассуждения, длинный контекст, большие документы с аккуратным форматированием.
+ *   Дороже и медленнее: включайте только для шагов, где `fast` не справляется.
+ */
+export type LlmModel = 'fast' | 'smart';
+
 export interface ChatOptions {
-  model?: string;
+  model?: LlmModel;
   temperature?: number;
   maxTokens?: number;
   /** Просит модель вернуть JSON-объект (response_format: json_object). */

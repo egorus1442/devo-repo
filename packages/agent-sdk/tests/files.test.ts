@@ -79,9 +79,13 @@ describe('ctx.llm', () => {
     const port = (server.address() as { port: number }).port;
     const llm = createLlm({ OFFICE_LLM_URL: `http://127.0.0.1:${port}/`, OFFICE_AGENT_TOKEN: 'tok' });
     expect(await llm.chat([{ role: 'user', content: 'hi' }], { temperature: 0 })).toBe('ответ');
-    server.close();
     expect(seen.url).toBe('/v1/chat/completions');
     expect(seen.auth).toBe('Bearer tok');
     expect(seen.body.messages[0].content).toBe('hi');
+    expect(seen.body.model).toBe('default');
+
+    await llm.chat([{ role: 'user', content: 'hi' }], { model: 'smart' });
+    server.close();
+    expect(seen.body.model).toBe('smart');
   });
 });

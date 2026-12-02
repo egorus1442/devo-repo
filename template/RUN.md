@@ -26,4 +26,20 @@ curl -s localhost:8080/runs/<runId>                  # status, progress, output
 Файловое поле отправляется как файл: `curl -F file=@note.txt -F text=привет localhost:8080/runs`.
 UI: `http://localhost:8080/ui/` после `npx office-agent build`.
 
+## Запуск собранного агента
+
+Без vite, как в контейнере: `npx office-agent build`, затем
+
+```bash
+PORT=8080 DATA_DIR=.data node dist/handler.js
+```
+
+## Сброс состояния
+
+Прогоны и загруженные файлы лежат в `DATA_DIR`. Остановите агента и удалите каталог:
+
+```bash
+rm -rf .data acceptance-report.json
+```
+
 Добавили нового агента — выполните `npm install` в корне, чтобы обновился `package-lock.json`.

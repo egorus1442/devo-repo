@@ -8,7 +8,7 @@ packages/office-ui/   @office/office-ui: React-компоненты, готов�
 template/             шаблон нового агента (копируется командой create)
 agents/<slug>/        агенты (agent.json, src/handler.ts, ui/, tests/, requirements/, RUN.md)
 Dockerfile.agent      общий образ: --build-arg AGENT_SLUG=<slug>
-.gitlab-ci.yml        lint + unit + acceptance
+.github/workflows/    CI: lint + unit + acceptance
 ```
 
 ## Команды
@@ -31,6 +31,8 @@ npx office-agent dev | validate | test:acceptance | build
 ## Правила
 
 - Агент содержит только бизнес-логику. LLM — `ctx.llm`, секреты — `ctx.secrets`, файлы — `ctx.files`.
+- Модель выбирается уровнем, а не именем: `ctx.llm.chat(messages, { model: 'smart' })`. `fast` (по умолчанию) — короткие ответы, извлечение и простые тексты; `smart` — сложные рассуждения, длинный контекст, большие документы с аккуратным форматированием. Конкретные модели за уровнями задаёт платформа; имена моделей провайдера шлюз отклоняет.
+- Фото, сканы и PDF без текста — картинками в `ctx.llm`: `content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: 'data:image/png;base64,...' } }]`.
 - В `src/` запрещены `fetch`, `axios`, сетевые модули и `process.env`; в `ui/` — импорты не из `@office/office-ui` и свои CSS. Проверяет `office-agent validate`.
 - Без LLM приёмка должна проходить, если примеры используют `exact` или `fields`; `llm_judge` требует `OFFICE_LLM_URL` и `OFFICE_AGENT_TOKEN`.
 - Локальные ключи — в `.env.local` (не коммитится).
@@ -40,7 +42,7 @@ npx office-agent dev | validate | test:acceptance | build
 
 | Путь | Кто |
 | --- | --- |
-| `packages/*`, `template/`, `Dockerfile.agent`, `.gitlab-ci.yml`, `scripts/` | только разработчик |
+| `packages/*`, `template/`, `Dockerfile.agent`, `.github/`, `scripts/` | только разработчик |
 | `agents/<slug>/` | разработчик и Devo в режиме `office_agent` (только свой агент) |
 
 Изменение пакетов запускает приёмку всех агентов — это защита от массовой поломки.
