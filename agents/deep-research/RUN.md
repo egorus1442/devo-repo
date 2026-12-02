@@ -19,12 +19,23 @@ npx office-agent dev             # агент на :8080 и UI (vite) на :5173
 
 ```bash
 curl -s localhost:8080/health
-curl -s -F text=привет localhost:8080/runs           # {"runId":"..."}
+curl -s -X POST -H 'content-type: application/json' \
+  -d '{"topic":"Найди все способы обороны от дронов и беспилотников на территории Украины и Европы"}' \
+  localhost:8080/runs                                 # 202 {"runId":"..."}
 curl -s localhost:8080/runs/<runId>                  # status, progress, output
 ```
 
-Файловое поле отправляется как файл: `curl -F file=@note.txt -F text=привет localhost:8080/runs`.
+Глубина и языки необязательны: `-d '{"topic":"…","depth":"Максимально подробно","languages":"украинский, английский"}'`.
+Файлы отчёта (`report.docx`, `report.pdf`, `research-log.md`) лежат в `DATA_DIR/runs/<runId>/output/`.
 UI: `http://localhost:8080/ui/` после `npx office-agent build`.
+
+## Секреты и время запуска
+
+- `SEARCH_API_KEY` — ключ первого поискового сервиса: Tavily (`tvly-…`) или Serper (40 hex-символов).
+- `SEARCH_API_KEY_2` — необязательный второй сервис; тогда вопросы чередуются между двумя.
+- `OFFICE_LLM_URL`, `OFFICE_AGENT_TOKEN` — шлюз языковой модели (без него работают запасные варианты без модели).
+
+Один запуск занимает 3–4,5 минуты и ограничен 270 с. Без ключа поиска запуск завершается быстро, отчёт честно пишет, что поиск не выполнялся.
 
 ## Запуск собранного агента
 

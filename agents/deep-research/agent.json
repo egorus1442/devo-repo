@@ -6,18 +6,52 @@
   "input": {
     "type": "object",
     "properties": {
-      "text": { "type": "string", "title": "Текст", "description": "Любой текст — агент вернёт его обратно" },
-      "file": { "type": "string", "format": "file", "title": "Файл (необязательно)", "description": "txt, docx или pdf" }
+      "topic": {
+        "type": "string",
+        "format": "textarea",
+        "title": "Тема исследования",
+        "description": "Свободным текстом: что нужно найти. Поисковым сервисам уходят только мелкие нейтральные вопросы, не тема целиком"
+      },
+      "depth": {
+        "type": "string",
+        "title": "Глубина отчёта",
+        "description": "Влияет на число поисковых вопросов (15, 20 или 25) и объём отчёта",
+        "enum": ["Краткая сводка", "Краткая сводка и подробный отчёт", "Максимально подробно"],
+        "default": "Краткая сводка и подробный отчёт"
+      },
+      "languages": {
+        "type": "string",
+        "title": "Языки поиска (необязательно)",
+        "description": "Например: украинский, английский, польский. Если пусто — агент выберет языки по теме"
+      }
     },
-    "required": ["text"]
+    "required": ["topic"]
   },
   "output": {
     "type": "object",
     "properties": {
-      "result": { "type": "string", "title": "Результат" },
-      "resultFile": { "type": "string", "format": "file", "title": "Файл с результатом" }
+      "report": { "type": "string", "format": "file", "title": "Отчёт (docx)" },
+      "reportPdf": { "type": "string", "format": "file", "title": "Отчёт (pdf)" },
+      "researchLog": { "type": "string", "format": "file", "title": "Журнал поиска (md)" },
+      "summary": { "type": "string", "title": "Краткая сводка" },
+      "assumptions": { "type": "string", "title": "Допущения" },
+      "languages": { "type": "string", "title": "Языки поиска" },
+      "stats": { "type": "string", "title": "Итоги запуска" },
+      "queries": { "type": "array", "title": "Журнал поисковых вопросов", "items": { "type": "object" } },
+      "searchedWhere": { "type": "array", "title": "Где искали", "items": { "type": "object" } },
+      "notFound": { "type": "string", "title": "Что не удалось найти" },
+      "sources": { "type": "array", "title": "Источники и надёжность", "items": { "type": "object" } }
     }
   },
-  "secrets": [],
+  "secrets": [
+    {
+      "key": "SEARCH_API_KEY",
+      "description": "Ключ первого поискового сервиса (Tavily: tvly-…, или Serper: 40 символов hex)"
+    },
+    {
+      "key": "SEARCH_API_KEY_2",
+      "description": "Ключ второго поискового сервиса (необязательно): вопросы будут распределены между двумя сервисами"
+    }
+  ],
   "limits": { "cpu": 0.5, "memoryMb": 512, "runTimeoutSec": 300 }
 }

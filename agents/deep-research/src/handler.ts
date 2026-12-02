@@ -1,17 +1,25 @@
 import { defineAgent, type AgentContext } from '@office/agent-sdk';
+import { realSleep, runResearch } from './research';
+import { providersFromSecrets } from './search';
 
-export async function handler(input: { text: string; file?: string }, ctx: AgentContext) {
-  ctx.progress(10, 'Читаю вход');
-  let result = `Получено: ${input.text}`;
+export interface HandlerInput {
+  topic: string;
+  depth?: string;
+  languages?: string;
+}
 
-  if (input.file) {
-    const content = await ctx.files.readText(input.file);
-    result += `\nФайл «${input.file}»: ${content.length} символов`;
-  }
-
-  ctx.progress(70, 'Сохраняю результат');
-  const resultFile = await ctx.files.write('result.txt', result);
-  return { result, resultFile };
+/** Тонкий вход: собирает реальные зависимости (поисковые сервисы из секретов, LLM, время) и запускает исследование. */
+export async function handler(input: HandlerInput, ctx: AgentContext) {
+  const { providers, notes, secretValues } = providersFromSecrets(ctx);
+  return runResearch(input, ctx, {
+    providers,
+    providerNotes: notes,
+    secretValues,
+    llm: ctx.llm,
+    rng: Math.random,
+    sleep: realSleep,
+    now: Date.now,
+  });
 }
 
 export default defineAgent(handler);
