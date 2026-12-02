@@ -11,4 +11,9 @@
     @apply bg-canvas font-sans text-ink;
     margin: 0;
   }
+  html[data-embedded],
+  html[data-embedded] body {
+    background: transparent;
+    overflow: hidden;
+  }
 }

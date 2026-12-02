@@ -4,6 +4,8 @@ import { Button } from '../components/Button.js';
 import { Card, CardBody, Eyebrow } from '../components/Card.js';
 import { ErrorNote, Skeleton } from '../components/Feedback.js';
 import { Orb } from '../components/Orb.js';
+import { cn } from '../lib/cn.js';
+import { isEmbedded } from '../lib/embed.js';
 import type { AgentManifest, FormValues, RunView } from '../types.js';
 import { AgentForm } from './AgentForm.js';
 import { ResultView } from './ResultView.js';
@@ -85,15 +87,19 @@ export function AgentApp({ apiBase }: { apiBase?: string }) {
   }
 
   const active = run?.status === 'queued' || run?.status === 'running';
+  const embedded = isEmbedded();
 
   return (
-    <main className="mx-auto grid max-w-5xl gap-10 px-6 py-14 lg:grid-cols-[1fr_16rem]">
+    <main className={cn('grid gap-10 lg:grid-cols-[1fr_16rem]', embedded ? 'pb-2 pt-1' : 'mx-auto max-w-5xl px-6 py-14')}>
       <div className="flex min-w-0 flex-col gap-8">
-        <header className="flex flex-col gap-5">
-          <Orb seed={manifest.slug} busy={active} className="h-12 w-12" />
-          <h1 className="text-display text-ink">{manifest.name}</h1>
-          {manifest.description && <p className="max-w-xl text-base leading-relaxed text-ink-muted">{manifest.description}</p>}
-        </header>
+        {/* Во фрейме офиса шарик, название и описание уже показаны над окном. */}
+        {!embedded && (
+          <header className="flex flex-col gap-5">
+            <Orb seed={manifest.slug} busy={active} className="h-12 w-12" />
+            <h1 className="text-display text-ink">{manifest.name}</h1>
+            {manifest.description && <p className="max-w-xl text-base leading-relaxed text-ink-muted">{manifest.description}</p>}
+          </header>
+        )}
 
         <ErrorNote>{error}</ErrorNote>
 
