@@ -44,14 +44,14 @@ export interface Report {
     findings: ReportCited[];
     searched: string;
     lowData: boolean;
+    /** Ограничения запуска: короткие честные пометки, идут в начало краткой сводки. */
+    notices: string[];
   };
   sections: Array<{ title: string; paragraphs: ReportCited[]; tables: ReportTable[] }>;
   searched: SearchedRow[];
   languages: string[];
   suggestions: string[];
   sources: ReportSource[];
-  notFound: string[];
-  queries: QueryLogEntry[];
   /** Использовано в отчёте / найдено всего. */
   counts: { cited: number; found: number; sent: number; planned: number };
 }
@@ -61,15 +61,20 @@ export interface ReportInput {
   plan: ResearchPlan;
   synthesis: Synthesis;
   sources: Source[];
+  /** Вопросы плана с итогами отправки: нужны для «Где искали» и счётчиков, в отчёт не выводятся. */
   queries: QueryLogEntry[];
-  gaps: string[];
+  /** Ограничения запуска для начала сводки (до 3 коротких фраз). */
+  notices: string[];
   /** Домены, по которым искали, по группам. */
   domainsByGroup: Partial<Record<GroupId, string[]>>;
   date: Date;
 }
 
 export const LIMITATION =
-  'Ограничение: поисковые сервисы видели только отдельные мелкие вопросы; языковая модель видела тему целиком.';
+  'Ограничение: поисковые сервисы видели только отдельные мелкие вопросы; языковая модель видела тему целиком. Закрытые и платные источники, сайты с входом по логину не использовались.';
+/** Сколько ограничений запуска и какой длины попадает в сводку. */
+export const MAX_NOTICES = 3;
+export const MAX_NOTICE_CHARS = 200;
 export const MAX_SUMMARY_CHARS = 2200;
 /** Минимум источников и разделов, ниже которого данных считаем «мало». */
 export const LOW_DATA_SOURCES = 8;
@@ -112,23 +117,31 @@ function searchedRows(input: ReportInput): SearchedRow[] {
   });
 }
 
-function suggestionsFor(input: ReportInput, rows: SearchedRow[]): string[] {
+function suggestionsFor(input: ReportInput, rows: SearchedRow[], manual: string[]): string[] {
   const out: string[] = [];
   for (const s of input.plan.extraSources) {
     out.push(`${s.name}${s.domain ? ` (${s.domain})` : ''}${s.why ? ` — ${s.why}` : ''}`);
   }
+  out.push(...manual);
   const withResults = new Set(rows.filter((r) => r.results > 0).map((r) => r.group));
   for (const group of GROUP_ORDER) {
     const info = SOURCE_GROUPS[group];
     if (!withResults.has(info.title)) out.push(`${info.title}: ${info.manual}`);
   }
-  return out.slice(0, 14);
+  return [...new Set(out.filter(Boolean))].slice(0, 14);
+}
+
+function shortNotice(text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  return clean.length > MAX_NOTICE_CHARS ? `${clean.slice(0, MAX_NOTICE_CHARS - 1).trimEnd()}…` : clean;
 }
 
 function capSummary(summary: Report['summary']): Report['summary'] {
   const result = { ...summary, findings: [...summary.findings] };
+  // Ограничения запуска не урезаются: сначала отбрасываются выводы, затем хвост `found`.
   const total = () =>
     result.found.length +
+    result.notices.reduce((sum, n) => sum + n.length + 1, 0) +
     result.sections.join(', ').length +
     result.searched.length +
     result.findings.reduce((sum, f) => sum + f.text.length + 12, 0);
@@ -192,8 +205,11 @@ export function buildReport(input: ReportInput): Report {
     n: reportSources.filter((s) => s.type === SOURCE_GROUPS[g].title).length,
   })).filter((t) => t.n > 0);
 
+  const noSearch = sent === 0;
   const counters = `в отчёте использовано ${sources(reportSources.length)} из ${input.sources.length} найденных по ${questions(sent)}`;
-  const found = lowData
+  const found = noSearch
+    ? 'Поиск не выполнялся: вопросы в поисковые сервисы не отправлялись. Отчёт не содержит найденных данных.'
+    : lowData
     ? `Открытых данных по теме мало: ${counters}; разделов с подтверждёнными данными — ${sections.length}. Выводы ниже ограничены найденным.`
     : `Найдено и сведено: ${counters}.${synthesis.found ? ` ${fixRefs(synthesis.found)}` : ''}`;
 
@@ -205,15 +221,17 @@ export function buildReport(input: ReportInput): Report {
 
   const summary = capSummary({
     found,
-    sections: [...sections.map((s) => s.title), 'Где искали', 'Источники', 'Что не удалось найти'],
+    sections: [...sections.map((s) => s.title), 'Где искали', 'Источники'],
     findings: synthesis.keyFindings.map((f) => ({ text: fixRefs(f.text), refs: refs(f.sources) })),
     searched: searchedLine,
     lowData,
+    notices: input.notices
+      .map((n) => shortNotice(fixRefs(n)))
+      .filter(Boolean)
+      .slice(0, MAX_NOTICES),
   });
 
-  const notFound = [...input.gaps, ...synthesis.gaps.map(fixRefs)];
-  if (synthesis.manualSearch.length > 0) notFound.push(`Где искать вручную: ${synthesis.manualSearch.map((m) => fixRefs(m).replace(/[.;]+$/, '')).join('; ')}.`);
-  notFound.push('Закрытые и платные источники, сайты с входом по логину не использовались.');
+  const manual = synthesis.manualSearch.map((m) => fixRefs(m).replace(/[.;]+$/, '')).filter(Boolean);
 
   return {
     title: `Исследование: ${settings.topic}`,
@@ -230,10 +248,8 @@ export function buildReport(input: ReportInput): Report {
     sections,
     searched,
     languages,
-    suggestions: suggestionsFor(input, searched),
+    suggestions: suggestionsFor(input, searched, manual),
     sources: reportSources,
-    notFound,
-    queries: input.queries,
     counts: { cited: reportSources.length, found: input.sources.length, sent, planned },
   };
 }
@@ -243,6 +259,7 @@ export function summaryText(report: Report): string {
   const cite = (f: ReportCited) => `${f.text}${f.refs.length > 0 ? ` [${f.refs.join(', ')}]` : ''}`;
   return [
     report.summary.found,
+    ...(report.summary.notices.length > 0 ? [`Ограничения запуска: ${report.summary.notices.join(' ')}`] : []),
     `Разделы: ${report.summary.sections.join(', ')}.`,
     report.summary.findings.length > 0 ? `Главные выводы:\n${report.summary.findings.map((f) => `- ${cite(f)}`).join('\n')}` : 'Подтверждённых выводов нет.',
     report.summary.searched,

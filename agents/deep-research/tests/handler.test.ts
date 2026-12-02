@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { handler } from '../src/handler';
 import { runResearch } from '../src/research';
-import { DRONES_TOPIC, fakeLlm, fakeProvider, makeDeps, testContext, type ProviderCall } from './helpers';
+import { DRONES_TOPIC, fakeLlm, fakeProvider, makeDeps, outputFiles, PLAN_QUESTIONS, testContext, type ProviderCall } from './helpers';
+
+/** Разделы и файл, которых в выдаче быть не должно (решение сотрудника, job 517a5908). */
+const REMOVED = ['Что не удалось найти', 'Журнал поисковых вопросов', 'Журнал поиска'];
+
+const norm = (text: string) => text.replace(/\s+/g, ' ');
 
 describe('runResearch: полный прогон', () => {
-  it('выдаёт docx, pdf и журнал, вопросы не содержат тему, порядок отправки перемешан', async () => {
+  it('выдаёт только docx и pdf; вопросы по одному, без темы, в случайном порядке и с паузами', async () => {
     const ctx = testContext();
     const calls: ProviderCall[] = [];
     const provider = fakeProvider('Сервис 1 · Tavily', calls);
@@ -14,30 +19,41 @@ describe('runResearch: полный прогон', () => {
 
     expect(out.report).toBe('report.docx');
     expect(out.reportPdf).toBe('report.pdf');
-    expect(out.researchLog).toBe('research-log.md');
-    const planned = (out.queries as Array<Record<string, string>>).length;
-    expect(planned).toBeGreaterThanOrEqual(15);
-    expect(planned).toBeLessThanOrEqual(25);
-    expect(calls).toHaveLength(planned);
+    expect(outputFiles(ctx)).toEqual(['report.docx', 'report.pdf']);
+    for (const key of ['researchLog', 'queries', 'notFound']) expect(out).not.toHaveProperty(key);
+
+    expect(calls.length).toBeGreaterThanOrEqual(15);
+    expect(calls.length).toBeLessThanOrEqual(25);
     expect(provider.maxConcurrent).toBe(1);
-    for (const call of calls) expect(call.query.toLowerCase()).not.toContain('беспилотник');
+    for (const call of calls) {
+      expect(call.query.toLowerCase()).not.toContain('беспилотник');
+      expect(call.query.toLowerCase()).not.toContain(DRONES_TOPIC.toLowerCase());
+    }
     // порядок отправки отличается от порядка составления
-    const composed = (out.queries as Array<Record<string, string>>).map((q) => Number(q['№ составления']));
-    expect(composed).not.toEqual([...composed].sort((a, b) => a - b));
+    const sent = calls.map((c) => c.query);
+    const composed = PLAN_QUESTIONS.map(([q]) => q).filter((q) => sent.includes(q));
+    expect(composed.length).toBeGreaterThan(10);
+    expect(sent.filter((q) => composed.includes(q))).not.toEqual(composed);
     // паузы между вопросами
-    expect(deps.sleeps.filter((ms) => ms >= 300).length).toBeGreaterThanOrEqual(planned - 1);
+    expect(deps.sleeps.filter((ms) => ms >= 300).length).toBeGreaterThanOrEqual(calls.length - 1);
     // платные домены исключены, обязательные группы ищутся по своим доменам
     const domains = calls.flatMap((c) => c.options.includeDomains);
     for (const d of ['arxiv.org', 'patents.google.com', 'prozorro.gov.ua', 'rusi.org', 'brave1.gov.ua']) expect(domains).toContain(d);
     expect(calls.every((c) => c.options.excludeDomains.includes('sciencedirect.com'))).toBe(true);
+    // языки поиска: украинский и английский
+    expect(calls.some((c) => c.options.lang === 'uk')).toBe(true);
+    expect(calls.some((c) => c.options.lang === 'en')).toBe(true);
 
-    const docx = await ctx.files.readText('report.docx');
-    const pdf = await ctx.files.readText('report.pdf');
+    const docx = norm(await ctx.files.readText('report.docx'));
+    const pdf = norm(await ctx.files.readText('report.pdf'));
+    for (const text of [docx, pdf, JSON.stringify(out)]) for (const removed of REMOVED) expect(text).not.toContain(removed);
     for (const text of [docx, pdf]) {
-      expect(text).toContain('Краткая сводка');
-      expect(text).toContain('Что не удалось найти');
-      expect(text).toContain('Радиоэлектронная борьба');
-      expect(text).toContain('Источники');
+      for (const heading of ['Краткая сводка', 'Радиоэлектронная борьба', 'Кинетические средства', 'Где искали', 'Предлагаемые дополнительные источники', 'Источники']) {
+        expect(text).toContain(heading);
+      }
+      // доп. источники плана и совет сведения по поиску дальше — в одном блоке
+      expect(text).toContain('brave1.gov.ua');
+      expect(text).toContain('каталоги выставок вооружений');
     }
     expect(docx.indexOf('Краткая сводка')).toBeLessThan(docx.indexOf('Радиоэлектронная борьба'));
     expect(String(out.stats)).toMatch(/Вопросов: \d+/);
@@ -47,6 +63,8 @@ describe('runResearch: полный прогон', () => {
       expect(String(s['Ссылка'])).toMatch(/^https:\/\//);
       expect(['высокая', 'средняя', 'низкая']).toContain(s['Надёжность']);
     }
+    // тексты вопросов в лог запуска не пишутся
+    for (const query of sent) expect(ctx.logs.join('\n')).not.toContain(query);
   });
 
   it('при двух сервисах вопросы делятся поровну', async () => {
@@ -60,25 +78,39 @@ describe('runResearch: полный прогон', () => {
     expect(Math.abs(countA - countB)).toBeLessThanOrEqual(1);
   });
 
-  it('без LLM и ключей не падает и пишет причины в «Что не удалось найти»', async () => {
+  it('запуск только с темой даёт 15–25 вопросов и языки по теме', async () => {
+    const ctx = testContext();
+    const calls: ProviderCall[] = [];
+    const out = await runResearch({ topic: DRONES_TOPIC }, ctx, makeDeps({ providers: [fakeProvider('Сервис 1 · Tavily', calls)] }));
+    expect(calls.length).toBeGreaterThanOrEqual(15);
+    expect(String(out.languages)).toContain('украинский');
+    expect(String(out.languages)).toContain('английский');
+  });
+
+  it('без LLM и ключей не падает: причина — в начале краткой сводки, в лог идут подробности', async () => {
     const ctx = testContext();
     const out = await runResearch(
       { topic: DRONES_TOPIC },
       ctx,
       makeDeps({ providers: [], llm: fakeLlm({ available: false }), providerNotes: ['Ключ поискового сервиса не задан: поиск не выполнялся.'] }),
     );
-    expect(String(out.notFound)).toContain('Ключ поискового сервиса не задан');
-    expect(await ctx.files.readText('report.pdf')).toContain('Что не удалось найти');
+    const notice = 'Поиск не выполнялся: поисковый сервис не подключён.';
+    expect(String(out.summary)).toContain(notice);
+    expect(String(out.summary)).toContain('Отчёт не содержит найденных данных');
+    expect(norm(await ctx.files.readText('report.docx'))).toContain(notice);
+    expect(norm(await ctx.files.readText('report.pdf'))).toContain(notice);
+    expect(ctx.logs.join('\n')).toContain('Ключ поискового сервиса не задан');
+    for (const removed of REMOVED) expect(JSON.stringify(out)).not.toContain(removed);
   });
 
-  it('сбой одного сервиса и модели не роняет запуск', async () => {
+  it('сбой одного сервиса и модели не роняет запуск; упрощённое сведение названо в сводке', async () => {
     const ctx = testContext();
     const calls: ProviderCall[] = [];
     const good = fakeProvider('Сервис 1 · Tavily', calls);
     const bad = fakeProvider('Сервис 2 · Serper', calls, { fail: 'x' });
     const out = await runResearch({ topic: DRONES_TOPIC }, ctx, makeDeps({ providers: [good, bad], llm: fakeLlm({ failOn: ['extract', 'synth'] }) }));
-    expect(String(out.notFound)).toContain('Сервис 2 · Serper');
-    expect(String(out.notFound)).toContain('упрощённо');
+    expect(String(out.summary)).toContain('Сведение выполнено без языковой модели');
+    expect(ctx.logs.join('\n')).toContain('Сервис 2 · Serper');
     expect((out.sources as unknown[]).length).toBeGreaterThan(0);
   });
 
@@ -91,21 +123,38 @@ describe('runResearch: полный прогон', () => {
     for (const c of calls) expect(c.query.trim().toLowerCase()).not.toBe('дроны');
     const docx = await ctx.files.readText('report.docx');
     expect(docx.indexOf('Допущения')).toBeLessThan(docx.indexOf('Что нашлось'));
+    for (const removed of REMOVED) expect(docx).not.toContain(removed);
   });
 
-  it('ключи не попадают в файлы и вывод', async () => {
+  it('тема из одного слова без ключей и модели: прогон не падает, отчёт не пуст', async () => {
+    const ctx = testContext();
+    const out = await runResearch({ topic: 'Дроны' }, ctx, makeDeps({ providers: [], llm: fakeLlm({ available: false }) }));
+    const docx = await ctx.files.readText('report.docx');
+    expect(docx.indexOf('Допущения')).toBeLessThan(docx.indexOf('Что нашлось'));
+    expect(docx).toContain('Где искали');
+    expect(String(out.summary)).toContain('Поиск не выполнялся');
+  });
+
+  it('нераспознанные языки попадают в допущения', async () => {
+    const ctx = testContext();
+    const out = await runResearch({ topic: DRONES_TOPIC, languages: 'украинский, клингонский' }, ctx, makeDeps({ providers: [fakeProvider('Сервис 1 · Tavily', [])] }));
+    expect(String(out.assumptions)).toContain('клингонский');
+    expect(String(out.assumptions)).toContain('не распознаны');
+  });
+
+  it('ключи не попадают в файлы, вывод и лог', async () => {
     const secret = 'tvly-SECRETSECRET1234567890';
     const ctx = testContext({ SEARCH_API_KEY: secret });
     const calls: ProviderCall[] = [];
     const leaky = fakeProvider('Сервис 1 · Tavily', calls, { error: Object.assign(new Error(`Authorization: Bearer ${secret}`), { status: 401 }) });
     const out = await runResearch({ topic: DRONES_TOPIC }, ctx, makeDeps({ providers: [leaky], secretValues: [secret] }));
-    const texts = [JSON.stringify(out), await ctx.files.readText('report.docx'), await ctx.files.readText('report.pdf'), await ctx.files.readText('research-log.md'), ctx.logs.join('\n')];
+    const texts = [JSON.stringify(out), await ctx.files.readText('report.docx'), await ctx.files.readText('report.pdf'), ctx.logs.join('\n')];
     for (const text of texts) expect(text).not.toContain('SECRETSECRET');
   });
 });
 
 describe('runResearch: время и сбои', () => {
-  it('при исчерпании лимита отчёт выдаётся по найденному, недобор записан (AC-11)', async () => {
+  it('при исчерпании лимита отчёт выдаётся по найденному, недобор назван в сводке (AC-11)', async () => {
     const ctx = testContext();
     const clock = { t: Date.now() };
     const calls: ProviderCall[] = [];
@@ -116,47 +165,64 @@ describe('runResearch: время и сбои', () => {
       return search(query, options);
     };
     const out = await runResearch({ topic: DRONES_TOPIC }, ctx, makeDeps({ providers: [slow], now: () => clock.t }));
-    const queries = out.queries as Array<Record<string, string>>;
-    expect(calls.length).toBeLessThan(queries.length);
-    expect(String(out.notFound)).toMatch(/не отправлено \d+ из \d+ вопросов/);
-    expect(queries.some((q) => q['Результат']?.includes('не хватило времени'))).toBe(true);
-    expect(await ctx.files.readText('report.docx')).toContain('Что не удалось найти');
-    expect(await ctx.files.readText('report.pdf')).toContain('не отправлено');
+    expect(calls.length).toBeLessThan(15);
+    expect(String(out.summary)).toMatch(/Из-за лимита 5 минут отправлено \d+ из \d+ вопросов/);
+    expect(norm(await ctx.files.readText('report.docx'))).toContain('Из-за лимита 5 минут');
+    expect(norm(await ctx.files.readText('report.pdf'))).toContain('Из-за лимита 5 минут');
   });
 
-  it('все запросы упали: отчёт выдан, причины без деталей ошибки', async () => {
+  it('все запросы упали: отчёт выдан, причины без деталей ошибки, честная сводка', async () => {
     const ctx = testContext();
     const calls: ProviderCall[] = [];
     const out = await runResearch({ topic: DRONES_TOPIC }, ctx, makeDeps({ providers: [fakeProvider('Сервис 1 · Tavily', calls, { fail: 'x' })] }));
-    expect(String(out.notFound)).toContain('ошибка сервиса (HTTP 500)');
+    expect(ctx.logs.join('\n')).toContain('ошибка сервиса (HTTP 500)');
     expect((out.sources as unknown[]).length).toBe(0);
     expect(String(out.summary)).toContain('Открытых данных по теме мало');
+    expect(String(out.summary)).toMatch(/Поисковые сервисы не ответили: \d+ из \d+ вопросов без ответа/);
   });
 
-  it('платные сайты из выдачи не попадают в источники', async () => {
+  it('платные сайты из выдачи не попадают в источники; причина — только в логе', async () => {
     const ctx = testContext();
     const provider = fakeProvider('Сервис 1 · Tavily', []);
     const search = provider.search.bind(provider);
     provider.search = async (q, o) => [...(await search(q, o)), { url: 'https://www.sciencedirect.com/science/article/x', title: 'Платная статья', snippet: 'закрыто' }];
     const out = await runResearch({ topic: DRONES_TOPIC }, ctx, makeDeps({ providers: [provider] }));
     expect(JSON.stringify(out)).not.toContain('sciencedirect');
-    expect(String(out.notFound)).toContain('платных');
+    expect(ctx.logs.join('\n')).toContain('платных');
+    expect(norm(await ctx.files.readText('report.docx'))).toContain('Закрытые и платные источники');
   });
 
-  it('вопросы журнала содержат все отправленные вопросы и по порядку отправки', async () => {
+  it('при сбое сведения делается один повтор', async () => {
     const ctx = testContext();
-    const calls: ProviderCall[] = [];
-    const out = await runResearch({ topic: DRONES_TOPIC, languages: 'украинский, английский' }, ctx, makeDeps({ providers: [fakeProvider('Сервис 1 · Tavily', calls)] }));
-    const log = out.queries as Array<Record<string, string>>;
-    expect(log.map((q) => q['Вопрос'])).toEqual(calls.map((c) => c.query));
-    expect(out.languages).toBe('украинский, английский');
-    expect(await ctx.files.readText('research-log.md')).toContain(calls[0]!.query);
+    const llmCalls: Array<{ kind: string; model?: string; text: string }> = [];
+    const out = await runResearch({ topic: DRONES_TOPIC }, ctx, makeDeps({ providers: [fakeProvider('Сервис 1 · Tavily', [])], llm: fakeLlm({ failOn: ['synth'], calls: llmCalls }) }));
+    const synth = llmCalls.filter((c) => c.kind === 'synth');
+    expect(synth).toHaveLength(2);
+    expect(synth.every((c) => c.model === 'smart')).toBe(true);
+    expect(String(out.summary)).toContain('Сведение выполнено без языковой модели');
   });
 
-  it('handler без ключей и модели не падает и пишет причину', async () => {
+  it('при нехватке времени повтор сведения не запускается', async () => {
+    const ctx = testContext();
+    const clock = { t: Date.now() };
+    const llmCalls: Array<{ kind: string; model?: string; text: string }> = [];
+    const llm = fakeLlm({ failOn: ['synth'], calls: llmCalls });
+    const chat = llm.chat.bind(llm);
+    llm.chat = async (messages, opts) => {
+      // сведение «длится» 250 с из 270: после резерва на рендер остаётся меньше 30 с
+      if (String(messages[0]?.content).startsWith('Ты — аналитик')) clock.t += 250_000;
+      return chat(messages, opts);
+    };
+    await runResearch({ topic: DRONES_TOPIC }, ctx, makeDeps({ providers: [fakeProvider('Сервис 1 · Tavily', [])], llm, now: () => clock.t }));
+    expect(llmCalls.filter((c) => c.kind === 'synth')).toHaveLength(1);
+  });
+
+  it('handler без ключей и модели не падает и пишет причину в сводке', async () => {
     const ctx = testContext();
     const out = (await handler({ topic: DRONES_TOPIC }, ctx)) as Record<string, unknown>;
-    expect(String(out.notFound)).toContain('Ключ поискового сервиса не задан');
+    expect(String(out.summary)).toContain('Поиск не выполнялся: поисковый сервис не подключён.');
+    expect(ctx.logs.join('\n')).toContain('Ключ поискового сервиса не задан');
     expect(out.reportPdf).toBe('report.pdf');
+    expect(outputFiles(ctx)).toEqual(['report.docx', 'report.pdf']);
   });
 });

@@ -5,7 +5,7 @@ import type { SearchProvider } from './types';
 
 export interface ProvidersResult {
   providers: SearchProvider[];
-  /** Замечания для раздела «Что не удалось найти» (без значений ключей). */
+  /** Замечания о подключении сервисов: идут в ограничения запуска (без значений ключей). */
   notes: string[];
   /** Значения полученных секретов — для санитизации вывода. */
   secretValues: string[];

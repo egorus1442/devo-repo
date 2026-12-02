@@ -5,9 +5,8 @@ import { languageName, normalizeInput } from './input';
 import { buildPlan, finalizePlan } from './plan';
 import { assignProviders, computePause, shuffleDifferent } from './privacy';
 import { createRedactor } from './redact';
-import { queryRows, reportBlocks } from './report/blocks';
+import { reportBlocks } from './report/blocks';
 import { renderDocx } from './report/docx';
-import { renderLog } from './report/log';
 import { buildReport, plural, summaryText, type Report } from './report/model';
 import { renderPdf } from './report/pdf';
 import { describeError, type SearchProvider } from './search/types';
@@ -18,7 +17,7 @@ import type { Fact, GroupId, QueryLogEntry, ResearchPlan, Source } from './types
 /** Всё, что зависит от среды: подменяется в тестах. */
 export interface Deps {
   providers: SearchProvider[];
-  /** Замечания о подключении сервисов (идут в «Что не удалось найти»). */
+  /** Замечания о подключении сервисов (нет ключа, неизвестный формат; идут в ограничения запуска и в лог). */
   providerNotes: string[];
   /** Значения секретов — для санитизации вывода. */
   secretValues: string[];
@@ -75,7 +74,10 @@ interface SearchOutcome {
   entries: QueryLogEntry[];
   registry: SourceRegistry;
   facts: Fact[];
-  gaps: string[];
+  /** Технические пометки для лога (в отчёт не идут). */
+  details: string[];
+  /** Сколько вопросов не отправлено из-за лимита времени. */
+  skippedByTime: number;
   extractionFallbacks: number;
   /** Причины сбоев извлечения фактов (короткие). */
   extractionFailures: string[];
@@ -91,7 +93,9 @@ export async function runResearch(
   const log = (text: string) => ctx.log(redactor.text(text));
   const progress = (percent: number, text: string) => ctx.progress(percent, redactor.text(text));
   const budget = createBudget(deps.now, ctx.signal);
-  const gaps: string[] = [...deps.providerNotes];
+  // Критичные ограничения идут в начало краткой сводки; остальные пометки — только в лог.
+  const notices: string[] = [];
+  const details: string[] = [...deps.providerNotes];
 
   progress(5, 'Разбираю тему');
   progress(10, 'Разбиваю тему на мелкие нейтральные вопросы');
@@ -101,32 +105,51 @@ export async function runResearch(
   } catch {
     plan = finalizePlan(null, settings, 'сбой при составлении плана');
   }
-  gaps.push(...plan.notes);
+  details.push(...plan.notes);
   log(`Планирование: ${formatDuration(budget.elapsed())}`);
   log(`План: ${questionsWord(plan.questions.length)}, языки: ${plan.languages.join(', ')}`);
   progress(15, `План готов: ${questionsWord(plan.questions.length)}, языки: ${plan.languages.map(languageName).join(', ')}`);
 
   const outcome = await searchPhase({ plan, ctx, deps, budget, progress, log });
-  gaps.push(...outcome.gaps);
+  details.push(...outcome.details);
   log(`Поиск и извлечение завершены к ${formatDuration(budget.elapsed())}`);
   const sources = outcome.registry.all();
+  const sentEntries = outcome.entries.filter((e) => e.status !== 'skipped');
+  const failedEntries = sentEntries.filter((e) => e.status === 'error');
+  if (deps.providers.length === 0) notices.push('Поиск не выполнялся: поисковый сервис не подключён.');
+  else if (failedEntries.length > 0 && failedEntries.length * 2 >= sentEntries.length) {
+    notices.push(`Поисковые сервисы не ответили: ${failedEntries.length} из ${sentEntries.length} вопросов без ответа.`);
+  }
+  if (outcome.skippedByTime > 0) {
+    notices.push(`Из-за лимита 5 минут отправлено ${sentEntries.length} из ${outcome.entries.length} вопросов; отчёт собран по найденному.`);
+  }
 
   progress(80, 'Свожу найденное в единое исследование');
   let synthesis = fallbackSynthesis(sources, outcome.facts);
+  let simplified = false;
   try {
     const result = await synthesize({ llm: deps.llm, settings, plan, sources, facts: outcome.facts, budget });
     synthesis = result.synthesis;
-    if (result.failure) gaps.push(`Сведение выполнено упрощённо, без языковой модели: ${result.failure}.`);
+    if (result.failure) {
+      details.push(`Сведение выполнено упрощённо, без языковой модели: ${result.failure}.`);
+      simplified = true;
+    }
   } catch {
-    gaps.push('Сведение выполнено упрощённо: сбой при обращении к модели.');
+    details.push('Сведение выполнено упрощённо: сбой при обращении к модели.');
+    simplified = true;
   }
+  if (simplified) notices.push('Сведение выполнено без языковой модели: разделы сгруппированы по типам источников.');
   log(`Сведение завершено к ${formatDuration(budget.elapsed())}`);
   if (outcome.extractionFallbacks > 0) {
     const why = outcome.extractionFailures.length > 0 ? ` (${outcome.extractionFailures.join('; ')})` : '';
-    gaps.push(`Факты взяты из сниппетов результатов без обработки моделью: по ${outcome.extractionFallbacks} из ${outcome.entries.length} вопросов${why}.`);
+    details.push(`Факты взяты из сниппетов результатов без обработки моделью: по ${outcome.extractionFallbacks} из ${outcome.entries.length} вопросов${why}.`);
   }
-  if (sources.length === 0) gaps.push('Поиск не вернул ни одного доступного источника: отчёт не содержит найденных данных.');
-  gaps.push(...languageGaps(plan, sources));
+  if (sources.length === 0 && sentEntries.length > 0 && !notices.some((n) => n.startsWith('Поисковые сервисы не ответили'))) {
+    notices.push('Поиск не вернул доступных источников.');
+  }
+  if (sentEntries.length > 0) details.push(...languageGaps(plan, sources));
+  // Пометки уходят в лог без текстов поисковых вопросов; значения секретов закрывает redactor.
+  for (const detail of dedupe(details)) log(detail);
 
   progress(90, 'Собираю отчёт');
   const domainsByGroup: Partial<Record<GroupId, string[]>> = {};
@@ -138,7 +161,7 @@ export async function runResearch(
       synthesis,
       sources,
       queries: outcome.entries,
-      gaps: dedupe(gaps),
+      notices: dedupe(notices),
       domainsByGroup,
       date: new Date(deps.now()),
     }),
@@ -162,17 +185,7 @@ export async function runResearch(
     assumptions: report.assumptions.length > 0 ? report.assumptions.join('\n') : 'Допущений нет: тема понята без уточнений.',
     languages: report.languages.join(', '),
     stats,
-    queries: queryRows(report.queries).map((r) => ({
-      '№ отправки': r[0],
-      '№ составления': r[1],
-      Вопрос: r[2],
-      Язык: r[3],
-      Источники: r[4],
-      Сервис: r[5],
-      Результат: r[6],
-    })),
     searchedWhere: report.searched.map((r) => ({ 'Тип источников': r.group, 'Где искали': r.domains, Вопросов: r.questions, Результатов: r.results })),
-    notFound: report.notFound.map((n) => `- ${n}`).join('\n'),
     sources: report.sources.map((s) => ({ '№': s.n, Источник: s.title, Ссылка: s.url, Тип: s.type, Язык: s.language, Надёжность: s.reliability })),
   });
 }
@@ -197,9 +210,6 @@ async function writeFiles(ctx: AgentContext, report: Report): Promise<Record<str
     }),
     renderPdf(blocks, meta).then(async (buf) => {
       out.reportPdf = await ctx.files.write('report.pdf', buf);
-    }),
-    ctx.files.write('research-log.md', renderLog(report)).then((name) => {
-      out.researchLog = name;
     }),
   ];
   const results = await Promise.allSettled(jobs);
@@ -232,7 +242,7 @@ async function searchPhase(args: {
   }));
   const registry = new SourceRegistry();
   const facts: Fact[] = [];
-  const gaps: string[] = [];
+  const details: string[] = [];
   const extracted = new Set<number>();
   const pending = new Map<number, Source[]>();
   const limit = createLimiter(EXTRACT_CONCURRENCY);
@@ -252,7 +262,7 @@ async function searchPhase(args: {
 
   if (deps.providers.length === 0) {
     for (const entry of entries) entry.note = 'поиск не выполнялся: нет подключённых поисковых сервисов';
-    return { entries, registry, facts, gaps, extractionFallbacks, extractionFailures: [] };
+    return { entries, registry, facts, details, skippedByTime: 0, extractionFallbacks, extractionFailures: [] };
   }
 
   for (let pos = 0; pos < order.length; pos += 1) {
@@ -340,20 +350,18 @@ async function searchPhase(args: {
     extractionFallbacks += 1;
   }
 
-  if (skippedByTime > 0) {
-    gaps.push(`Не хватило времени: не отправлено ${skippedByTime} из ${order.length} вопросов (лимит запуска 5 минут). Отчёт собран по найденному.`);
-  }
+  if (skippedByTime > 0) details.push(`Не хватило времени: не отправлено ${skippedByTime} из ${order.length} вопросов (лимит запуска 5 минут).`);
   for (const [label, stat] of errorsBy) {
-    if (stat.failed > 0) gaps.push(`${label}: ${stat.failed} из ${stat.total} вопросов без ответа (${[...stat.reasons].join('; ')}).`);
+    if (stat.failed > 0) details.push(`${label}: ${stat.failed} из ${stat.total} вопросов без ответа (${[...stat.reasons].join('; ')}).`);
   }
   for (const group of GROUP_ORDER) {
     const own = entries.filter((e) => e.group === group && e.status !== 'skipped');
     if (own.length > 0 && own.every((e) => e.found === 0)) {
       const failed = own.filter((e) => e.status === 'error').length;
-      gaps.push(`${SOURCE_GROUPS[group].title}: результатов нет (вопросов: ${own.length}${failed > 0 ? `, с ошибкой: ${failed}` : ''}).`);
+      details.push(`${SOURCE_GROUPS[group].title}: результатов нет (вопросов: ${own.length}${failed > 0 ? `, с ошибкой: ${failed}` : ''}).`);
     }
   }
-  if (blocked > 0) gaps.push(`Отброшено результатов с платных, закрытых сайтов и страниц входа или сверх лимита: ${blocked}.`);
+  if (blocked > 0) details.push(`Отброшено результатов с платных, закрытых сайтов и страниц входа или сверх лимита: ${blocked}.`);
 
-  return { entries, registry, facts, gaps, extractionFallbacks, extractionFailures: [...extractionFailures] };
+  return { entries, registry, facts, details, skippedByTime, extractionFallbacks, extractionFailures: [...extractionFailures] };
 }

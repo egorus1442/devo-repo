@@ -36,7 +36,7 @@ export interface Synthesis {
   sections: SynthSection[];
   /** Итоговая надёжность для каждого источника (id → оценка). */
   ratings: Map<number, SourceRating>;
-  gaps: string[];
+  /** Дополнительные специализированные источники по теме, где стоит искать дальше. */
   manualSearch: string[];
   /** Сведение выполнено кодом без модели. */
   simplified: boolean;
@@ -47,9 +47,15 @@ const MAX_FACT_CHARS = 260;
 const MAX_SECTIONS = 10;
 const MAX_PARAGRAPHS = 8;
 const MAX_KEY_FINDINGS = 6;
+/** Заголовки разделов, которых в отчёте быть не должно (модель могла вписать их сама). */
+const FORBIDDEN_TITLE = /что не удалось найти|журнал\s+(поисков|поиска)/i;
+/** Повтор сведения: минимальный запас времени, размер входа и ответа. */
+const RETRY_MIN_MS = 30_000;
+const RETRY_MAX_FACTS = 60;
+const RETRY_MAX_TOKENS = 4_000;
 
-function buildPrompt(args: { settings: RunSettings; plan: ResearchPlan; sources: Source[]; facts: Fact[] }): { system: string; user: string } {
-  const { settings, plan, sources, facts } = args;
+function buildPrompt(args: { settings: RunSettings; plan: ResearchPlan; sources: Source[]; facts: Fact[]; maxFacts?: number }): { system: string; user: string } {
+  const { settings, plan, sources, facts, maxFacts = MAX_FACTS_IN_PROMPT } = args;
   const system = [
     'Ты — аналитик. Сведи найденные факты в единое исследование на русском языке: без повторов, без воды.',
     'Правила:',
@@ -61,13 +67,13 @@ function buildPrompt(args: { settings: RunSettings; plan: ResearchPlan; sources:
     '- summary.found — 1–2 предложения: сколько и каких источников использовано, насколько полно покрыта тема. keyFindings — 3–6 главных выводов, каждый со ссылками.',
     '- reliability: для источников, чью надёжность стоит скорректировать относительно базовой оценки (учитывай издателя, рецензирование, независимость, свежесть, наличие цифр), укажи level (высокая/средняя/низкая) и короткую причину. Остальные не перечисляй.',
     '- Не пиши «на входе», «во входных данных», «в S12»: говори «в найденных материалах». В summary.found не указывай количество источников — его добавит система.',
-    '- Номера источников указывай только в поле sources; в тексте абзацев, summary, gaps и manualSearch номеров и ссылок вида [S1] быть не должно.',
-    '- gaps: чего по теме найти не удалось или что осталось неподтверждённым (по пунктам). manualSearch: где искать это вручную (конкретные источники).',
+    '- Номера источников указывай только в поле sources; в тексте абзацев, summary и manualSearch номеров и ссылок вида [S1] быть не должно.',
+    '- manualSearch: дополнительные специализированные источники по теме, где стоит искать дальше (конкретные базы, реестры, конференции; до 6 пунктов). Не пиши заголовков «Что не удалось найти» и «Журнал поисковых вопросов».',
     'Ответ — только JSON:',
-    '{"summary":{"found":"…","keyFindings":[{"text":"…","sources":[1,2]}]},"sections":[{"title":"…","paragraphs":[{"text":"…","sources":[1]}],"table":{"title":"…","columns":["…"],"rows":[["…"]],"sources":[1]}}],"reliability":[{"id":1,"level":"средняя","reason":"…"}],"gaps":["…"],"manualSearch":["…"]}',
+    '{"summary":{"found":"…","keyFindings":[{"text":"…","sources":[1,2]}]},"sections":[{"title":"…","paragraphs":[{"text":"…","sources":[1]}],"table":{"title":"…","columns":["…"],"rows":[["…"]],"sources":[1]}}],"reliability":[{"id":1,"level":"средняя","reason":"…"}],"manualSearch":["…"]}',
   ].join('\n');
 
-  const usedFacts = facts.slice(0, MAX_FACTS_IN_PROMPT);
+  const usedFacts = facts.slice(0, maxFacts);
   const usedIds = new Set(usedFacts.flatMap((f) => f.sources));
   const sourceLines = sources.filter((s) => usedIds.has(s.id)).map(
     (s) => `[S${s.id}] ${s.domain} | ${SOURCE_GROUPS[s.group].title} | ${languageName(s.language)} | базовая надёжность: ${rateSource(s).level} | ${s.title.slice(0, 120)}`,
@@ -132,7 +138,7 @@ export function validateSynthesis(value: Record<string, unknown>, sources: Sourc
       .slice(0, MAX_PARAGRAPHS);
     const tableCandidates = [...(Array.isArray(obj?.tables) ? obj.tables : []), ...(obj?.table ? [obj.table] : [])];
     const tables = tableCandidates.map((t) => cleanTable(t, valid)).filter((t): t is SynthTable => t !== null).slice(0, 2);
-    if (title && (paragraphs.length > 0 || tables.length > 0)) sections.push({ title, paragraphs, tables });
+    if (title && !FORBIDDEN_TITLE.test(title) && (paragraphs.length > 0 || tables.length > 0)) sections.push({ title, paragraphs, tables });
   }
 
   const ratings = defaultRatings(sources);
@@ -158,7 +164,6 @@ export function validateSynthesis(value: Record<string, unknown>, sources: Sourc
       .slice(0, MAX_KEY_FINDINGS),
     sections: sections.slice(0, MAX_SECTIONS),
     ratings,
-    gaps: asStringArray(value.gaps, 10, 300),
     manualSearch: asStringArray(value.manualSearch, 8, 300),
     simplified: false,
   };
@@ -208,13 +213,35 @@ export function fallbackSynthesis(sources: Source[], facts: Fact[]): Synthesis {
     keyFindings,
     sections,
     ratings,
-    gaps: [],
     manualSearch: [],
     simplified: true,
   };
 }
 
-/** Сведение: модель (smart) в пределах бюджета времени, иначе — запасной вариант. */
+/** Одна попытка сведения моделью: `failure` заполнен, если разобрать ответ или найти разделы не удалось. */
+async function attempt(
+  args: { llm: AgentLlm; settings: RunSettings; plan: ResearchPlan; sources: Source[]; facts: Fact[]; budget: Budget },
+  opts: { maxFacts: number; maxTokens: number; limit: number },
+): Promise<{ synthesis?: Synthesis; failure?: string }> {
+  const { system, user } = buildPrompt({ ...args, maxFacts: opts.maxFacts });
+  const result = await chatJson(
+    args.llm,
+    [
+      { role: 'system', content: system },
+      { role: 'user', content: user },
+    ],
+    { model: 'smart', temperature: 0.2, maxTokens: opts.maxTokens, signal: args.budget.signalFor(opts.limit) },
+  );
+  if (!result.ok) return { failure: result.reason };
+  const synthesis = validateSynthesis(result.value, args.sources);
+  if (synthesis.sections.length === 0) return { failure: 'модель не вернула разделов со ссылками' };
+  return { synthesis };
+}
+
+/**
+ * Сведение: модель (smart) в пределах бюджета времени, иначе — запасной вариант.
+ * При сбое ответа — один повтор с урезанным входом, если осталось не меньше 30 с запаса.
+ */
 export async function synthesize(args: {
   llm: AgentLlm;
   settings: RunSettings;
@@ -229,22 +256,16 @@ export async function synthesize(args: {
   const limit = Math.min(SYNTH_MAX_MS, budget.remaining() - SYNTH_RESERVE_MS);
   if (limit < 8_000) return { synthesis: fallbackSynthesis(sources, facts), failure: 'не хватило времени на сведение моделью' };
 
-  const { system, user } = buildPrompt(args);
-  const result = await chatJson(
-    llm,
-    [
-      { role: 'system', content: system },
-      { role: 'user', content: user },
-    ],
-    { model: 'smart', temperature: 0.2, maxTokens: 6000, signal: budget.signalFor(limit) },
-  );
-  if (!result.ok) return { synthesis: fallbackSynthesis(sources, facts), failure: result.reason };
+  const first = await attempt(args, { maxFacts: MAX_FACTS_IN_PROMPT, maxTokens: 6000, limit });
+  if (first.synthesis) return { synthesis: first.synthesis };
 
-  const synthesis = validateSynthesis(result.value, sources);
-  if (synthesis.sections.length === 0) {
-    return { synthesis: fallbackSynthesis(sources, facts), failure: 'модель не вернула разделов со ссылками' };
+  const retryLimit = Math.min(SYNTH_MAX_MS, budget.remaining() - SYNTH_RESERVE_MS);
+  if (llm.available && retryLimit >= RETRY_MIN_MS) {
+    const second = await attempt(args, { maxFacts: RETRY_MAX_FACTS, maxTokens: RETRY_MAX_TOKENS, limit: retryLimit });
+    if (second.synthesis) return { synthesis: second.synthesis };
+    return { synthesis: fallbackSynthesis(sources, facts), failure: second.failure };
   }
-  return { synthesis };
+  return { synthesis: fallbackSynthesis(sources, facts), failure: first.failure };
 }
 
 /** Номера источников, процитированных в сведении, в порядке первого упоминания. */
