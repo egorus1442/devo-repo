@@ -1,0 +1,21 @@
+{
+  "name": "@agents/deep-research",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "office-agent dev",
+    "build": "office-agent build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint src ui tests",
+    "validate": "office-agent validate",
+    "test": "vitest run",
+    "test:acceptance": "office-agent test:acceptance"
+  },
+  "dependencies": {
+    "@office/agent-sdk": "*",
+    "@office/office-ui": "*",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}
