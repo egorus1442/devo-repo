@@ -25,7 +25,7 @@ function scenario(count: number) {
     {
       summary: { found: 'Найдено.', keyFindings: [{ text: 'Вывод', sources: cited.slice(0, 1) }, { text: 'Без ссылки', sources: [999] }] },
       sections: [
-        { title: 'Раздел А', paragraphs: [{ text: 'Абзац со ссылкой [S1] и [77]', sources: cited.slice(0, 2) }, { text: 'Выдумка', sources: [] }] },
+        { title: 'Раздел А', paragraphs: [{ text: 'Абзац со ссылкой [S1] и [S77]', sources: cited.slice(0, 2) }, { text: 'Выдумка', sources: [] }] },
         { title: 'Пустой', paragraphs: [{ text: 'нет ссылок', sources: [5000] }] },
         { title: 'Раздел Б', paragraphs: [], table: { title: 'Таблица', columns: ['A', 'B'], rows: [['1', '2', 'лишнее']], sources: cited.slice(0, 1) } },
       ],
@@ -74,6 +74,17 @@ describe('buildReport', () => {
     expect(report.notFound.join('\n')).toContain('Сервис 2: недоступен');
     expect(report.notFound.join('\n')).toContain('Нет цен [1]');
     expect(report.notFound.join('\n')).not.toMatch(/\[S\d/);
+  });
+
+  it('не портит данные в тексте: «S400», «[2022]» остаются, убираются только ссылки вида [S<n>]', () => {
+    const { sources } = scenario(2);
+    const synthesis = validateSynthesis(
+      { summary: { found: 'Итог.', keyFindings: [] }, sections: [{ title: 'Раздел', paragraphs: [{ text: 'Комплекс S400 в отчёте [2022] [S2] [S999]', sources: [1] }] }] },
+      sources,
+    );
+    const settings = normalizeInput({ topic: 'Тема из слов' });
+    const report = buildReport({ settings, plan: finalizePlan(null, settings), synthesis, sources, queries: [], gaps: [], domainsByGroup: {}, date: new Date() });
+    expect(report.sections[0]!.paragraphs[0]!.text).toBe('Комплекс S400 в отчёте [2022]');
   });
 
   it('длина краткой сводки ограничена, лишние выводы отбрасываются', () => {

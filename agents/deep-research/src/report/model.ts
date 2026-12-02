@@ -149,14 +149,16 @@ export function buildReport(input: ReportInput): Report {
   const refs = (ids: number[]) =>
     [...new Set(ids.map((id) => number.get(id)).filter((n): n is number => n !== undefined))].sort((a, b) => a - b);
 
-  /** Модель могла вписать номера источников в текст: заменяем на номера отчёта, неизвестные убираем. */
+  /**
+   * Модель могла вписать номера источников в текст как `[S3]`: заменяем на номера отчёта, неизвестные убираем.
+   * Трогаем только скобки с префиксом S — «S400», «[2022]» и прочие данные остаются как есть.
+   */
   const fixRefs = (text: string) =>
     text
-      .replace(/\s*\[\s*S?\d+(?:\s*[,;–-]\s*S?\d+)*\s*\]/gi, (match) => {
+      .replace(/\s*\[\s*S\d+(?:\s*[,;]\s*S\d+)*\s*\]/gi, (match) => {
         const mapped = refs([...match.matchAll(/\d+/g)].map((m) => Number(m[0])));
         return mapped.length > 0 ? ` [${mapped.join(', ')}]` : '';
       })
-      .replace(/\s*\bS\d+\b/g, '')
       .trim();
 
   const reportSources: ReportSource[] = order.flatMap((id) => {
