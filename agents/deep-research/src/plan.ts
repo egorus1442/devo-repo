@@ -348,6 +348,11 @@ export function finalizePlan(raw: RawPlan | null, settings: RunSettings, llmFail
     );
   }
 
+  // Нераспознанные языки меняют понимание запроса — сообщаем о них в допущениях, а не только в логе.
+  if (settings.unknownLanguages.length > 0) {
+    assumptions.unshift(`Языки ${settings.unknownLanguages.join(', ')} не распознаны, поиск шёл на: ${languages.map(languageName).join(', ')}.`);
+  }
+
   const extraDomains: ResearchPlan['extraDomains'] = {};
   const extraSources: ExtraSource[] = [];
   for (const s of raw?.extraSources ?? []) {

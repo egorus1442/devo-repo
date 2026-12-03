@@ -3,7 +3,6 @@ import { normalizeInput } from '../src/input';
 import { finalizePlan } from '../src/plan';
 import { reportBlocks } from '../src/report/blocks';
 import { renderDocx } from '../src/report/docx';
-import { renderLog } from '../src/report/log';
 import { buildReport, MAX_SUMMARY_CHARS } from '../src/report/model';
 import { renderPdf } from '../src/report/pdf';
 import { SourceRegistry } from '../src/sources';
@@ -30,13 +29,12 @@ function scenario(count: number) {
         { title: 'Раздел Б', paragraphs: [], table: { title: 'Таблица', columns: ['A', 'B'], rows: [['1', '2', 'лишнее']], sources: cited.slice(0, 1) } },
       ],
       reliability: [{ id: cited[0], level: 'высокая', reason: 'причина' }],
-      gaps: ['Нет цен [S1]'],
       manualSearch: ['каталоги выставок.'],
     },
     sources,
   );
   const queries: QueryLogEntry[] = plan.questions.map((q, i) => ({ composed: i + 1, sentOrder: i + 1, text: q.text, lang: q.lang, group: q.group, service: 'Сервис 1 · Tavily', status: 'ok', found: 1, note: '' }));
-  const report = buildReport({ settings, plan, synthesis, sources, queries, gaps: ['Сервис 2: недоступен'], domainsByGroup: {}, date: new Date('2026-12-02T10:00:00Z') });
+  const report = buildReport({ settings, plan, synthesis, sources, queries, notices: ['Поисковые сервисы не ответили: 3 из 20 вопросов без ответа.'], domainsByGroup: {}, date: new Date('2026-12-02T10:00:00Z') });
   return { report, synthesis, sources };
 }
 
@@ -49,6 +47,26 @@ describe('validateSynthesis', () => {
     expect(synthesis.sections[1]!.tables[0]!.rows[0]).toEqual(['1', '2']);
     // example0.org — неизвестный сайт («низкая»); модель просит «высокая», но сдвиг только на одну ступень
     expect(synthesis.ratings.get(1)!.level).toBe('средняя');
+  });
+
+  it('отбрасывает разделы с заголовками удалённых разделов и не знает поля gaps', () => {
+    const { sources } = scenario(2);
+    const synthesis = validateSynthesis(
+      {
+        summary: { found: 'Итог.', keyFindings: [] },
+        sections: [
+          { title: 'Что не удалось найти', paragraphs: [{ text: 'Нет данных', sources: [1] }] },
+          { title: 'Журнал поисковых вопросов', paragraphs: [{ text: 'Вопросы', sources: [1] }] },
+          { title: 'Обнаружение', paragraphs: [{ text: 'Радары', sources: [1] }] },
+        ],
+        gaps: ['Нет цен'],
+        manualSearch: ['реестр закупок'],
+      },
+      sources,
+    );
+    expect(synthesis.sections.map((x) => x.title)).toEqual(['Обнаружение']);
+    expect(synthesis).not.toHaveProperty('gaps');
+    expect(synthesis.manualSearch).toEqual(['реестр закупок']);
   });
 
   it('запасное сведение: дубли фактов объединены, у всех абзацев есть источник', () => {
@@ -70,10 +88,38 @@ describe('buildReport', () => {
     expect(report.sections[0]!.paragraphs[0]).toEqual({ text: 'Абзац со ссылкой [1] и', refs: [1, 2] });
     expect(report.summary.lowData).toBe(true);
     expect(report.summary.found).toContain('Открытых данных по теме мало');
-    expect(report.notFound.join('\n')).toContain('Где искать вручную: каталоги выставок');
-    expect(report.notFound.join('\n')).toContain('Сервис 2: недоступен');
-    expect(report.notFound.join('\n')).toContain('Нет цен [1]');
-    expect(report.notFound.join('\n')).not.toMatch(/\[S\d/);
+    expect(report.summary.sections).not.toContain('Что не удалось найти');
+    expect(report.summary.notices).toEqual(['Поисковые сервисы не ответили: 3 из 20 вопросов без ответа.']);
+    expect(report).not.toHaveProperty('notFound');
+    expect(report).not.toHaveProperty('queries');
+  });
+
+  it('совет сведения «где искать дальше» попадает в дополнительные источники без дублей', () => {
+    const { report } = scenario(3);
+    expect(report.suggestions).toContain('каталоги выставок');
+    expect(report.suggestions.filter((s) => s === 'каталоги выставок')).toHaveLength(1);
+    expect(report.suggestions.length).toBeLessThanOrEqual(14);
+    expect(report.suggestions.join('\n')).not.toMatch(/\[S\d/);
+  });
+
+  it('если вопросы не отправлялись, сводка говорит «Поиск не выполнялся», а не «данных мало»', () => {
+    const { synthesis, sources } = scenario(3);
+    const settings = normalizeInput({ topic: 'Защита кабелей на дне моря' });
+    const plan = finalizePlan(null, settings);
+    const queries: QueryLogEntry[] = plan.questions.map((q, i) => ({ composed: i + 1, sentOrder: 0, text: q.text, lang: q.lang, group: q.group, service: '', status: 'skipped', found: 0, note: '' }));
+    const report = buildReport({ settings, plan, synthesis, sources, queries, notices: ['Поиск не выполнялся: поисковый сервис не подключён.'], domainsByGroup: {}, date: new Date() });
+    expect(report.summary.found).toContain('Поиск не выполнялся');
+    expect(report.summary.found).not.toContain('Открытых данных по теме мало');
+  });
+
+  it('ограничения запуска: не больше трёх, до 200 символов, без ссылок вида [S<n>]', () => {
+    const { synthesis, sources } = scenario(3);
+    const settings = normalizeInput({ topic: 'Защита кабелей на дне моря' });
+    const notices = ['А', 'Б', 'В', 'Г', 'Д'];
+    const report = buildReport({ settings, plan: finalizePlan(null, settings), synthesis, sources, queries: [], notices, domainsByGroup: {}, date: new Date() });
+    expect(report.summary.notices).toHaveLength(3);
+    const long = buildReport({ settings, plan: finalizePlan(null, settings), synthesis, sources, queries: [], notices: [`Г ${'длинно '.repeat(60)}`], domainsByGroup: {}, date: new Date() });
+    expect(long.summary.notices[0]!.length).toBeLessThanOrEqual(200);
   });
 
   it('не портит данные в тексте: «S400», «[2022]» остаются, убираются только ссылки вида [S<n>]', () => {
@@ -83,7 +129,7 @@ describe('buildReport', () => {
       sources,
     );
     const settings = normalizeInput({ topic: 'Тема из слов' });
-    const report = buildReport({ settings, plan: finalizePlan(null, settings), synthesis, sources, queries: [], gaps: [], domainsByGroup: {}, date: new Date() });
+    const report = buildReport({ settings, plan: finalizePlan(null, settings), synthesis, sources, queries: [], notices: [], domainsByGroup: {}, date: new Date() });
     expect(report.sections[0]!.paragraphs[0]!.text).toBe('Комплекс S400 в отчёте [2022]');
   });
 
@@ -96,9 +142,10 @@ describe('buildReport', () => {
       },
       sources,
     );
-    const capped = buildReport({ settings: normalizeInput({ topic: 'Тема из слов' }), plan: finalizePlan(null, normalizeInput({ topic: 'Тема из слов' })), synthesis: long, sources, queries: [], gaps: [], domainsByGroup: {}, date: new Date() });
-    const size = capped.summary.found.length + capped.summary.searched.length + capped.summary.findings.reduce((n, f) => n + f.text.length, 0);
+    const capped = buildReport({ settings: normalizeInput({ topic: 'Тема из слов' }), plan: finalizePlan(null, normalizeInput({ topic: 'Тема из слов' })), synthesis: long, sources, queries: [], notices: ['Первое ограничение.', 'Второе ограничение.'], domainsByGroup: {}, date: new Date() });
+    const size = capped.summary.found.length + capped.summary.notices.join(' ').length + capped.summary.searched.length + capped.summary.findings.reduce((n, f) => n + f.text.length, 0);
     expect(size).toBeLessThanOrEqual(MAX_SUMMARY_CHARS);
+    expect(capped.summary.notices).toEqual(['Первое ограничение.', 'Второе ограничение.']);
     expect(capped.summary.findings.length).toBeLessThan(6);
     expect(report.sources.length).toBe(2);
   });
@@ -112,16 +159,26 @@ describe('рендер docx и pdf', () => {
     const ctx = createTestContext();
     await ctx.files.write('r.docx', await renderDocx(blocks, { title: report.title }));
     await ctx.files.write('r.pdf', await renderPdf(blocks, { title: report.title }));
-    await ctx.files.write('r.md', renderLog(report));
     const docx = await ctx.files.readText('r.docx');
     const pdf = await ctx.files.readText('r.pdf');
     const norm = (s: string) => s.replace(/\s+/g, ' ');
-    for (const heading of ['Краткая сводка', 'Раздел А', 'Раздел Б', 'Где искали', 'Источники', 'Что не удалось найти', 'Журнал поисковых вопросов']) {
+    for (const heading of ['Краткая сводка', 'Раздел А', 'Раздел Б', 'Где искали', 'Предлагаемые дополнительные источники', 'Источники']) {
       expect(norm(docx)).toContain(heading);
       expect(norm(pdf)).toContain(heading);
     }
+    // удалённые разделы не выводятся ни в блоках, ни в файлах
+    for (const removed of ['Что не удалось найти', 'Журнал поисковых вопросов']) {
+      expect(blocks.some((b) => b.kind === 'heading' && b.text === removed)).toBe(false);
+      expect(norm(docx)).not.toContain(removed);
+      expect(norm(pdf)).not.toContain(removed);
+    }
+    // ограничения запуска — в начале сводки, до разделов отчёта
+    for (const text of [norm(docx), norm(pdf)]) {
+      expect(text).toContain('Ограничения запуска');
+      expect(text.indexOf('Ограничения запуска')).toBeLessThan(text.indexOf('Разделы отчёта'));
+    }
     expect(norm(docx).lastIndexOf('Раздел А')).toBeGreaterThan(norm(docx).indexOf('Главные выводы'));
     expect(pdf).toContain('https://example0.org/page');
-    expect(await ctx.files.readText('r.md')).toContain('Надёжность');
+    expect(norm(docx)).toContain('Надёжность');
   });
 });

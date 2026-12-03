@@ -32,14 +32,11 @@
     "properties": {
       "report": { "type": "string", "format": "file", "title": "Отчёт (docx)" },
       "reportPdf": { "type": "string", "format": "file", "title": "Отчёт (pdf)" },
-      "researchLog": { "type": "string", "format": "file", "title": "Журнал поиска (md)" },
       "summary": { "type": "string", "title": "Краткая сводка" },
       "assumptions": { "type": "string", "title": "Допущения" },
       "languages": { "type": "string", "title": "Языки поиска" },
       "stats": { "type": "string", "title": "Итоги запуска" },
-      "queries": { "type": "array", "title": "Журнал поисковых вопросов", "items": { "type": "object" } },
       "searchedWhere": { "type": "array", "title": "Где искали", "items": { "type": "object" } },
-      "notFound": { "type": "string", "title": "Что не удалось найти" },
       "sources": { "type": "array", "title": "Источники и надёжность", "items": { "type": "object" } }
     }
   },

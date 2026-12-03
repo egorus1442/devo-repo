@@ -1,3 +1,5 @@
+import { readdirSync } from 'node:fs';
+import path from 'node:path';
 import type { AgentLlm, ChatMessage, ChatOptions } from '@office/agent-sdk';
 import { createTestContext } from '@office/agent-sdk/testing';
 import manifest from '../agent.json';
@@ -5,6 +7,11 @@ import type { Deps } from '../src/research';
 import type { SearchHit, SearchOptions, SearchProvider } from '../src/search/types';
 
 export const DRONES_TOPIC = 'Найди все способы обороны от дронов и беспилотников на территории Украины и Европы';
+
+/** Имена файлов, которые прогон выдал в output/ (кроме служебного output.json). */
+export function outputFiles(ctx: { runDir: string }): string[] {
+  return readdirSync(path.join(ctx.runDir, 'output')).filter((name) => name !== 'output.json').sort();
+}
 
 /** Контекст теста с манифестом агента и (по желанию) ключами в env. */
 export function testContext(env: Record<string, string> = {}) {
@@ -53,7 +60,8 @@ export function fakeProvider(
   return provider;
 }
 
-const PLAN_QUESTIONS: Array<[string, string, string]> = [
+/** Вопросы плана фейковой модели в порядке составления: по ним проверяют, что порядок отправки перемешан. */
+export const PLAN_QUESTIONS: Array<[string, string, string]> = [
   ['jammer systems small UAS', 'en', 'web'],
   ['net guns capture systems', 'en', 'web'],
   ['acoustic sensor arrays detection', 'en', 'web'],
@@ -136,7 +144,6 @@ export function fakeLlm(options: FakeLlmOptions = {}): AgentLlm {
           },
         ],
         reliability: [{ id: unique[0], level: 'высокая', reason: 'подтверждено ведомством' }],
-        gaps: ['Нет открытых данных о стоимости серийных образцов'],
         manualSearch: ['каталоги выставок вооружений'],
       });
     },

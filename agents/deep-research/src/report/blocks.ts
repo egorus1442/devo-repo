@@ -1,6 +1,3 @@
-import { languageName } from '../input';
-import { SOURCE_GROUPS } from '../sources';
-import type { QueryLogEntry } from '../types';
 import type { Report, ReportCited } from './model';
 
 /**
@@ -40,27 +37,6 @@ function cited(item: ReportCited): Inline[] {
   return [text(item.text), ...citation(item.refs)];
 }
 
-function queryResult(q: QueryLogEntry): string {
-  if (q.status === 'ok') return `найдено: ${q.found}`;
-  if (q.status === 'empty') return 'ничего не найдено';
-  if (q.status === 'skipped') return q.note || 'не отправлен';
-  return `ошибка: ${q.note || 'сервис недоступен'}`;
-}
-
-export function queryRows(queries: QueryLogEntry[]): string[][] {
-  const sent = queries.filter((q) => q.status !== 'skipped').sort((a, b) => a.sentOrder - b.sentOrder);
-  const skipped = queries.filter((q) => q.status === 'skipped');
-  return [...sent, ...skipped].map((q) => [
-    q.sentOrder > 0 ? String(q.sentOrder) : '—',
-    String(q.composed),
-    q.text,
-    languageName(q.lang),
-    SOURCE_GROUPS[q.group].title,
-    q.service || '—',
-    queryResult(q),
-  ]);
-}
-
 export function reportBlocks(report: Report): Block[] {
   const blocks: Block[] = [];
   const { summary } = report;
@@ -75,6 +51,9 @@ export function reportBlocks(report: Report): Block[] {
 
   blocks.push({ kind: 'heading', level: 1, text: 'Краткая сводка' });
   blocks.push({ kind: 'paragraph', runs: [text('Что нашлось. ', { bold: true }), text(summary.found)] });
+  if (summary.notices.length > 0) {
+    blocks.push({ kind: 'paragraph', runs: [text('Ограничения запуска. ', { bold: true }), text(summary.notices.join(' '))] });
+  }
   blocks.push({ kind: 'paragraph', runs: [text('Разделы отчёта. ', { bold: true }), text(`${summary.sections.join('; ')}.`)] });
   blocks.push({ kind: 'paragraph', runs: [text('Главные выводы', { bold: true })] });
   blocks.push({
@@ -135,20 +114,5 @@ export function reportBlocks(report: Report): Block[] {
     });
   }
 
-  blocks.push({ kind: 'heading', level: 1, text: 'Что не удалось найти' });
-  blocks.push({ kind: 'bullets', items: report.notFound.map((n) => [text(n)]) });
-
-  blocks.push({ kind: 'heading', level: 1, text: 'Журнал поисковых вопросов' });
-  blocks.push({
-    kind: 'paragraph',
-    runs: [text('Все вопросы в порядке отправки. Каждый вопрос ушёл в поиск отдельно; тема целиком в поисковые сервисы не передавалась.')],
-    muted: true,
-  });
-  blocks.push({
-    kind: 'table',
-    columns: ['Отпр.', 'Сост.', 'Вопрос', 'Язык', 'Источники', 'Сервис', 'Результат'],
-    rows: queryRows(report.queries).map((row) => row.map((cell) => [text(cell)])),
-    widths: [0.06, 0.06, 0.3, 0.1, 0.17, 0.14, 0.17],
-  });
   return blocks;
 }
