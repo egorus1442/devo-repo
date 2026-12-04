@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "slug": "meeting-notes-digest",
+  "name": "Заметки после совещаний",
+  "description": "Из голосовой записи или текста делает короткое структурированное сообщение: резюме, задачи, идеи, риски",
+  "input": {
+    "type": "object",
+    "properties": {
+      "text": {"type": "string", "format": "textarea", "title": "Текст заметки", "description": "Мысли после совещания: можно набрать текст, загрузить аудио, записать голос — или всё вместе"},
+      "audio1": {"type": "string", "format": "file", "title": "Аудио 1 (m4a, mp3, wav, ogg или запись с микрофона)"},
+      "audio2": {"type": "string", "format": "file", "title": "Аудио 2 (m4a, mp3, wav, ogg или запись с микрофона)"},
+      "audio3": {"type": "string", "format": "file", "title": "Аудио 3 (m4a, mp3, wav, ogg или запись с микрофона)"},
+      "audio4": {"type": "string", "format": "file", "title": "Аудио 4 (m4a, mp3, wav, ogg или запись с микрофона)"},
+      "audio5": {"type": "string", "format": "file", "title": "Аудио 5 (m4a, mp3, wav, ogg или запись с микрофона)"},
+      "audio6": {"type": "string", "format": "file", "title": "Аудио 6 (m4a, mp3, wav, ogg или запись с микрофона)"},
+      "audio7": {"type": "string", "format": "file", "title": "Аудио 7 (m4a, mp3, wav, ogg или запись с микрофона)"},
+      "audio8": {"type": "string", "format": "file", "title": "Аудио 8 (m4a, mp3, wav, ogg или запись с микрофона)"},
+      "audio9": {"type": "string", "format": "file", "title": "Аудио 9 (m4a, mp3, wav, ogg или запись с микрофона)"},
+      "audio10": {"type": "string", "format": "file", "title": "Аудио 10 (m4a, mp3, wav, ogg или запись с микрофона)"}
+    },
+    "required": []
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "result": {"type": "string", "title": "Результат"},
+      "notice": {"type": "string", "title": "Замечания"},
+      "transcript": {"type": "string", "title": "Расшифровка аудио"}
+    }
+  },
+  "secrets": [],
+  "limits": { "cpu": 2, "memoryMb": 2048, "runTimeoutSec": 600 }
+}
