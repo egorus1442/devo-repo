@@ -75,6 +75,26 @@ describe('защита от выдумок', () => {
     expect(out.result).toContain('— Проверить сроки поставки сканеров\n');
     expect(out.result).not.toMatch(/Иван|Петров|15|500|марта/);
     expect(ctx.logs.join('\n')).toContain('Убрано как не подтверждённое входом');
+    // Пользователь видит, что часть пунктов исключена: Иван Петров, 15 марта, «500 тысяч».
+    expect(out.notice).toContain('Часть пунктов исключена как не подтверждённая записью или текстом (3)');
+  });
+
+  it('числа словами во входе подтверждают цифры в результате, замечания об исключённом нет', async () => {
+    const note = 'До двадцатого согласовать смету. Сорок ноутбуков купить. Бюджет миллион.';
+    const llm = fakeLlm([
+      digestJson({
+        summary: ['Бюджет 1 млн.'],
+        tasks: [
+          { what: 'Согласовать смету', who: null, due: 'до 20 числа' },
+          { what: 'Купить 40 ноутбуков', who: null, due: null },
+        ],
+      }),
+    ]);
+    const out = await runDigest({ text: note }, createTestContext(), deps(llm));
+    expect(out.result).toContain('Срок: до 20 числа');
+    expect(out.result).toContain('Купить 40 ноутбуков');
+    expect(out.result).toContain('Бюджет 1 млн');
+    expect(out).not.toHaveProperty('notice');
   });
 
   it('исполнитель и срок из входа остаются', async () => {

@@ -130,13 +130,16 @@ export async function runDigest(input: Record<string, unknown>, ctx: AgentContex
   const ask = await chatJson(deps.llm, digestMessages(parts), { model: 'smart', temperature: 0, maxTokens: 4000, signal: ctx.signal, retries: 1 });
   if (!ask.ok) throw new DigestError(`Не удалось собрать сообщение: ${ask.reason}. Повторите запуск чуть позже.`);
 
-  const checked = (digest: Digest): Digest => {
+  const checked = (digest: Digest): { digest: Digest; dropped: number } => {
     const { digest: clean, dropped } = guardDigest(digest, sourceText);
     for (const item of dropped) ctx.log(`Убрано как не подтверждённое входом (${item.field}): ${item.value}`);
-    return clean;
+    return { digest: clean, dropped: dropped.length };
   };
 
-  let digest = checked(parseDigest(ask.value));
+  const first = checked(parseDigest(ask.value));
+  let digest = first.digest;
+  // Сколько пунктов и полей убрано из итогового результата: пользователь должен знать, что часть сказанного не вошла.
+  let droppedCount = first.dropped;
   if (isDigestEmpty(digest)) {
     throw new DigestError('Во входе не нашлось содержания, из которого можно составить сообщение: нет ни фактов, ни задач, ни вопросов. Добавьте текст или запись по существу.');
   }
@@ -150,15 +153,18 @@ export async function runDigest(input: Record<string, unknown>, ctx: AgentContex
       ctx.log(`Сокращение пропущено: ${shorter.reason}`);
       break;
     }
-    const candidate = checked({ ...parseDigest(shorter.value), empty: false });
+    const { digest: candidate, dropped: candidateDropped } = checked({ ...parseDigest(shorter.value), empty: false });
     const rendered = renderDigest(candidate);
     // Сжатие принимаем, только если стало короче, а пункты и резюме из 3 предложений не потерялись.
     const accepted = rendered.length < result.length && keepsContent(digest, candidate);
     ctx.log(`Сокращение ${pass}: ${result.length} → ${rendered.length} символов, ${accepted ? 'принято' : 'отклонено'}`);
     if (!accepted) break;
     digest = candidate;
+    droppedCount += candidateDropped;
     result = rendered;
   }
+
+  if (droppedCount > 0) notes.push(`Часть пунктов исключена как не подтверждённая записью или текстом (${droppedCount}): исполнители, сроки и числа, которых никто не называл, в результат не попадают.`);
 
   if (unclearCount > 0) notes.push(`В записи есть неразборчивые места (${unclearCount}): они помечены в блоке «Риски и открытые вопросы» и в расшифровке.`);
   ctx.progress(100, 'Готово');
