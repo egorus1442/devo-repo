@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "slug": "meeting-notes-digest",
+  "name": "Заметки после совещаний",
+  "description": "Из голосовой записи или текста делает короткое структурированное сообщение: резюме, задачи, идеи, риски",
+  "input": {
+    "type": "object",
+    "properties": {
+      "text": { "type": "string", "title": "Текст", "description": "Любой текст — агент вернёт его обратно" },
+      "file": { "type": "string", "format": "file", "title": "Файл (необязательно)", "description": "txt, docx или pdf" }
+    },
+    "required": ["text"]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "result": { "type": "string", "title": "Результат" },
+      "resultFile": { "type": "string", "format": "file", "title": "Файл с результатом" }
+    }
+  },
+  "secrets": [],
+  "limits": { "cpu": 0.5, "memoryMb": 512, "runTimeoutSec": 300 }
+}
