@@ -1,17 +1,10 @@
 import { defineAgent, type AgentContext } from '@office/agent-sdk';
+import { createTranscriber } from './asr';
+import { runDigest } from './digest';
 
-export async function handler(input: { text: string; file?: string }, ctx: AgentContext) {
-  ctx.progress(10, 'Читаю вход');
-  let result = `Получено: ${input.text}`;
-
-  if (input.file) {
-    const content = await ctx.files.readText(input.file);
-    result += `\nФайл «${input.file}»: ${content.length} символов`;
-  }
-
-  ctx.progress(70, 'Сохраняю результат');
-  const resultFile = await ctx.files.write('result.txt', result);
-  return { result, resultFile };
+/** Тонкий вход: собирает реальные зависимости (LLM, распознавание речи, время) и запускает свёртку. */
+export async function handler(input: Record<string, unknown>, ctx: AgentContext) {
+  return runDigest(input, ctx, { llm: ctx.llm, transcriber: () => createTranscriber() });
 }
 
 export default defineAgent(handler);

@@ -5,17 +5,25 @@
   "type": "module",
   "scripts": {
     "dev": "office-agent dev",
-    "build": "office-agent build",
+    "build": "node scripts/fetch-model.mjs && office-agent build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint src ui tests",
     "validate": "office-agent validate",
     "test": "vitest run",
-    "test:acceptance": "office-agent test:acceptance"
+    "test:acceptance": "office-agent test:acceptance",
+    "fetch-model": "node scripts/fetch-model.mjs"
   },
   "dependencies": {
+    "@audio/decode": "^4.4.0",
     "@office/agent-sdk": "*",
     "@office/office-ui": "*",
+    "audio-type": "^2.8.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "sherpa-onnx-node": "^2.0.3"
+  },
+  "devDependencies": {
+    "tar-stream": "^3.1.7",
+    "unbzip2-stream": "^1.4.3"
   }
 }

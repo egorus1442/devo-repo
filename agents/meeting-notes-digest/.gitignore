@@ -4,3 +4,4 @@ dist/
 .data/
 .office-cache/
 acceptance-report.json
+models/
