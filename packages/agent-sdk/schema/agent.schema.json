@@ -25,6 +25,15 @@
         }
       }
     },
+    "allowedHosts": { "$ref": "#/definitions/hostList" },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowedHosts": { "$ref": "#/definitions/hostList" },
+        "fetchTimeoutMs": { "type": "integer", "minimum": 100, "maximum": 300000 }
+      }
+    },
     "limits": {
       "type": "object",
       "additionalProperties": false,
@@ -36,6 +45,11 @@
     }
   },
   "definitions": {
+    "hostList": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 253 },
+      "uniqueItems": true
+    },
     "objectSchema": {
       "type": "object",
       "additionalProperties": false,

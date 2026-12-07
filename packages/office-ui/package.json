@@ -12,7 +12,8 @@
   "files": ["dist", "tailwind-preset.js"],
   "scripts": {
     "build": "tsc -p tsconfig.json && tailwindcss -c tailwind.config.js -i src/styles.css -o dist/styles.css --minify",
-    "lint": "eslint src"
+    "lint": "eslint src tests",
+    "test": "vitest run"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.1.1",

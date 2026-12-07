@@ -7,11 +7,20 @@ import type { RunView } from '../types.js';
 export function RunProgress({ run }: { run: RunView }) {
   const [open, setOpen] = useState(false);
   const active = run.status === 'queued' || run.status === 'running';
+  const waiting = run.status === 'needs_input';
   const percent = run.status === 'done' ? 100 : run.progress.percent;
+  const fallbackLabel = active
+    ? 'Работаю…'
+    : waiting
+      ? 'Ожидает уточнений'
+      : run.status === 'done'
+        ? 'Готово'
+        : 'Остановлено';
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-4">
-        <p className="text-heading text-ink">{run.progress.text || (active ? 'Работаю…' : run.status === 'done' ? 'Готово' : 'Остановлено')}</p>
+        <p className="text-heading text-ink">{run.progress.text || fallbackLabel}</p>
         <span className="text-sm tabular-nums text-ink-muted">{percent}%</span>
       </div>
       <div className="h-2 overflow-hidden rounded-full bg-surface-sunken" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
@@ -21,7 +30,7 @@ export function RunProgress({ run }: { run: RunView }) {
             active && 'animate-sheen',
             run.status === 'failed' && 'grayscale',
           )}
-          style={{ width: `${Math.max(percent, active ? 4 : 0)}%` }}
+          style={{ width: `${Math.max(percent, active || waiting ? 4 : 0)}%` }}
         />
       </div>
       {run.logs.length > 0 && (
@@ -44,6 +53,7 @@ export function RunStatusBadge({ status }: { status: RunView['status'] }) {
   const map = {
     queued: ['idle', 'в очереди'],
     running: ['running', 'выполняется'],
+    needs_input: ['attention', 'ждёт ответа'],
     done: ['passed', 'готово'],
     failed: ['failed', 'ошибка'],
   } as const;

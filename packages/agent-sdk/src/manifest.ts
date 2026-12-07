@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { Ajv } from 'ajv';
+import { validateAllowedHostPattern } from './tools.js';
 import type { AgentManifest } from './types.js';
 
 const schema = JSON.parse(
@@ -18,6 +19,14 @@ export function validateManifest(manifest: unknown): string[] {
     const inputKeys = Object.keys(m.input.properties);
     for (const key of m.input.required ?? []) {
       if (!inputKeys.includes(key)) errors.push(`input.required: поле «${key}» не описано в properties`);
+    }
+    for (const host of m.allowedHosts ?? []) {
+      const err = validateAllowedHostPattern(host);
+      if (err) errors.push(`allowedHosts: ${err}`);
+    }
+    for (const host of m.tools?.allowedHosts ?? []) {
+      const err = validateAllowedHostPattern(host);
+      if (err) errors.push(`tools.allowedHosts: ${err}`);
     }
     return errors;
   }

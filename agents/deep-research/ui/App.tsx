@@ -11,42 +11,34 @@ import {
   isEmbedded,
   Orb,
   RunHistory,
+  type RunReplyPayload,
   type RunView,
   Skeleton,
 } from '@office/office-ui';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { ResultPanel } from './ResultPanel';
-import { initialState, isActive, screenReducer } from './state';
+import { initialState, isActive, isNeedsInput, screenReducer } from './state';
 
 const POLL_MS = 1000;
+const HISTORY_POLL_MS = 3000;
 
 /**
- * Экран агента: та же логика, что у `AgentApp` из кита (манифест → форма → прогон → результат + история),
- * но кнопка «Новый запуск» стоит вверху результата — см. `ResultPanel`.
+ * Экран агента: манифест → форма с поддержкой вложений → прогон →
+ * карточка уточнений Секретаря (`needs_input`) → чистый структурированный отчёт и просмотрщик PDF.
  */
 export function App() {
   const api = useMemo(() => new AgentApi(), []);
   const [manifest, setManifest] = useState<AgentManifest | null>(null);
   const [history, setHistory] = useState<RunView[]>([]);
   const [starting, setStarting] = useState(false);
+  const [replying, setReplying] = useState(false);
   const [{ run, formKey, error }, dispatch] = useReducer(screenReducer, initialState);
   const timer = useRef<ReturnType<typeof setTimeout>>();
+  const autoAttached = useRef(false);
+  const currentRunRef = useRef<RunView | null>(null);
+  currentRunRef.current = run;
   /** Растёт при сбросе и выборе другого прогона: запоздавший ответ опроса прежнего прогона игнорируется. */
   const generation = useRef(0);
-
-  const refreshHistory = useCallback(() => api.runs().then(setHistory).catch(() => undefined), [api]);
-
-  useEffect(() => {
-    api.manifest().then(
-      (m) => {
-        document.title = m.name;
-        setManifest(m);
-      },
-      (e: Error) => dispatch({ type: 'failed', message: e.message }),
-    );
-    void refreshHistory();
-    return () => clearTimeout(timer.current);
-  }, [api, refreshHistory]);
 
   const poll = useCallback(
     (id: string) => {
@@ -57,17 +49,56 @@ export function App() {
           if (mine !== generation.current) return;
           dispatch({ type: 'polled', run: next });
           if (isActive(next)) timer.current = setTimeout(() => poll(id), POLL_MS);
-          else void refreshHistory();
+          else void api.runs().then(setHistory).catch(() => undefined);
         },
         (e: Error) => {
           if (mine === generation.current) dispatch({ type: 'failed', message: e.message });
         },
       );
     },
-    [api, refreshHistory],
+    [api],
   );
 
+  const refreshHistory = useCallback(
+    () =>
+      api
+        .runs()
+        .then((items) => {
+          setHistory(items);
+          if (!autoAttached.current) {
+            autoAttached.current = true;
+            const live = items.find((r) => isActive(r) || isNeedsInput(r));
+            if (live) poll(live.id);
+            return;
+          }
+          const current = currentRunRef.current;
+          if (current && isNeedsInput(current)) {
+            const updated = items.find((r) => r.id === current.id);
+            if (updated && !isNeedsInput(updated)) poll(current.id);
+          }
+        })
+        .catch(() => undefined),
+    [api, poll],
+  );
+
+  useEffect(() => {
+    api.manifest().then(
+      (m) => {
+        document.title = m.name;
+        setManifest(m);
+      },
+      (e: Error) => dispatch({ type: 'failed', message: e.message }),
+    );
+    void refreshHistory();
+    const historyTimer = setInterval(() => void refreshHistory(), HISTORY_POLL_MS);
+    return () => {
+      clearTimeout(timer.current);
+      clearInterval(historyTimer);
+    };
+  }, [api, refreshHistory]);
+
   const start = async (values: FormValues) => {
+    autoAttached.current = true;
     dispatch({ type: 'started' });
     setStarting(true);
     try {
@@ -79,14 +110,29 @@ export function App() {
     }
   };
 
+  const reply = async (payload: RunReplyPayload) => {
+    if (!run) return;
+    setReplying(true);
+    try {
+      await api.replyRun(run.id, payload);
+      poll(run.id);
+    } catch (e) {
+      dispatch({ type: 'failed', message: (e as Error).message });
+    } finally {
+      setReplying(false);
+    }
+  };
+
   const select = (item: RunView) => {
+    autoAttached.current = true;
     clearTimeout(timer.current);
     generation.current += 1;
     dispatch({ type: 'selected', run: item });
-    if (isActive(item)) poll(item.id);
+    if (isActive(item) || isNeedsInput(item)) poll(item.id);
   };
 
   const newRun = () => {
+    autoAttached.current = true;
     clearTimeout(timer.current);
     generation.current += 1;
     dispatch({ type: 'reset' });
@@ -119,7 +165,14 @@ export function App() {
         <ErrorNote>{error}</ErrorNote>
 
         {run ? (
-          <ResultPanel run={run} manifest={manifest} api={api} onNewRun={newRun} />
+          <ResultPanel
+            run={run}
+            manifest={manifest}
+            api={api}
+            replying={replying}
+            onReply={reply}
+            onNewRun={newRun}
+          />
         ) : (
           <Card>
             <CardBody className="p-8">

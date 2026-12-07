@@ -4,7 +4,7 @@ import { guessLanguages, isKnownLanguage, languageName, type RunSettings } from 
 import { asString, asStringArray, chatJson } from './llmJson';
 import { createPrivacyChecker, significantWords, tokens, type PrivacyChecker } from './privacy';
 import { cleanDomain, detectLanguage, GROUP_ORDER, SOURCE_GROUPS } from './sources';
-import type { Concept, ExtraSource, GroupId, PlanQuestion, ResearchPlan } from './types';
+import { type Concept, type ExtraSource, type GroupId, type PlanQuestion, RECENCIES, type Recency, type ResearchPlan } from './types';
 
 /** Группы, которые должны встретиться в любом плане (для темы про технологии и оборону — всегда актуальны). */
 export const MANDATORY_GROUPS: GroupId[] = ['science', 'patents', 'procurement', 'thinktank', 'news'];
@@ -28,21 +28,41 @@ export interface RawPlan {
 
 const isGroup = (value: unknown): value is GroupId => typeof value === 'string' && (GROUP_ORDER as string[]).includes(value);
 
-function parseQuestions(value: unknown): PlanQuestion[] {
+const isRecency = (value: unknown): value is Recency => typeof value === 'string' && (RECENCIES as readonly string[]).includes(value);
+
+/** Фраза в кавычках любого вида; для точного поиска кавычки приводятся к прямым. */
+const QUOTED = /["«“„]([^"»”“]{2,80})["»”“]/g;
+
+function exactQuery(text: string): string | null {
+  const phrases = [...text.matchAll(QUOTED)];
+  return phrases.length > 0 ? text.replace(QUOTED, '"$1"') : null;
+}
+
+export function parseQuestions(value: unknown): PlanQuestion[] {
   if (!Array.isArray(value)) return [];
   const out: PlanQuestion[] = [];
   for (const item of value) {
     const obj = (typeof item === 'string' ? { q: item } : item) as Record<string, unknown> | null;
-    const text = asString(obj?.q ?? obj?.question ?? obj?.text, 200);
+    let text = asString(obj?.q ?? obj?.question ?? obj?.text, 200);
     if (!text) continue;
+    const hypothesisId = asString(obj?.hypothesisId ?? obj?.hypothesis, 16);
+    const quoted = obj?.exact === true ? exactQuery(text) : null;
+    if (quoted) text = quoted;
     out.push({
       text,
       lang: asString(obj?.lang ?? obj?.language, 8).toLowerCase(),
       group: isGroup(obj?.group) ? obj.group : 'web',
+      ...(hypothesisId ? { hypothesisId } : {}),
+      ...(isRecency(obj?.recency) ? { recency: obj.recency } : {}),
+      ...(quoted ? { exact: true } : {}),
     });
   }
   return out;
 }
+
+/** Подсказка модели о фильтрах поиска (общая для всех промптов, где составляются вопросы). */
+export const FILTERS_HELP =
+  'Необязательные поля вопроса: recency ("week" | "month" | "year") — только когда нужны именно свежие данные (текущий статус, последние новости, цены сейчас); exact: true — только если в запросе есть точная фраза в кавычках (маркировка, модель, название документа) и нужны лишь результаты с ней. В остальных случаях эти поля не указывай.';
 
 export function parseRawPlan(value: Record<string, unknown>): RawPlan {
   const concepts: Concept[] = (Array.isArray(value.concepts) ? value.concepts : [])
@@ -83,7 +103,7 @@ function groupsHelp(): string {
   return GROUP_ORDER.map((g) => `${g} — ${SOURCE_GROUPS[g].title}`).join('; ');
 }
 
-function buildPrompt(settings: RunSettings): { system: string; user: string } {
+function buildPrompt(settings: RunSettings, extraContext?: string[]): { system: string; user: string } {
   const languages =
     settings.explicitLanguages.length > 0
       ? `Языки поиска заданы сотрудником: ${settings.explicitLanguages.map((c) => `${c} (${languageName(c)})`).join(', ')}. Используй только их.`
@@ -102,11 +122,16 @@ function buildPrompt(settings: RunSettings): { system: string; user: string } {
     '8. sections: 5–9 предлагаемых тематических разделов отчёта (на русском, коротко).',
     '9. extraSources: 3–6 дополнительных специализированных открытых источников для темы (бесплатные, без логина): name, domain (если есть сайт), group, why (одна фраза по-русски).',
     '10. reserve: ещё 4 запасных вопросов по тем же правилам. Не добавляй лишних полей и пояснений — ответ должен быть компактным.',
+    `11. ${FILTERS_HELP}`,
     languages,
     'Ответ — только JSON без пояснений:',
-    '{"languages":["uk","en"],"assumptions":[],"concepts":[{"name":"…","variants":["…"]}],"sections":["…"],"questions":[{"q":"…","lang":"en","group":"science"}],"reserve":[{"q":"…","lang":"uk","group":"web"}],"extraSources":[{"name":"…","domain":"…","group":"science","why":"…"}]}',
+    '{"languages":["uk","en"],"assumptions":[],"concepts":[{"name":"…","variants":["…"]}],"sections":["…"],"questions":[{"q":"…","lang":"en","group":"science"},{"q":"…","lang":"en","group":"news","recency":"month"}],"reserve":[{"q":"…","lang":"uk","group":"web"}],"extraSources":[{"name":"…","domain":"…","group":"science","why":"…"}]}',
   ].join('\n');
-  return { system, user: `Тема исследования: ${settings.topic}` };
+  const contextBlock =
+    extraContext && extraContext.length > 0
+      ? `\n\nКонтекст из приложенных материалов:\n${extraContext.map((line) => `- ${line}`).join('\n')}`
+      : '';
+  return { system, user: `Тема исследования: ${settings.topic}${contextBlock}` };
 }
 
 /** Запрашивает план у модели (smart). При сбое возвращает причину — вызывающий код строит запасной план. */
@@ -114,8 +139,9 @@ export async function requestPlan(
   llm: AgentLlm,
   settings: RunSettings,
   budget: Budget,
+  extraContext?: string[],
 ): Promise<{ raw: RawPlan | null; failure?: string }> {
-  const { system, user } = buildPrompt(settings);
+  const { system, user } = buildPrompt(settings, extraContext);
   const result = await chatJson(
     llm,
     [
@@ -357,7 +383,7 @@ export function finalizePlan(raw: RawPlan | null, settings: RunSettings, llmFail
   const extraSources: ExtraSource[] = [];
   for (const s of raw?.extraSources ?? []) {
     extraSources.push({ name: s.name, domain: s.domain, why: s.why });
-    if (s.domain && s.group) (extraDomains[s.group] ??= []).push(s.domain);
+    if (s.domain && s.group && s.group !== 'web') (extraDomains[s.group] ??= []).push(s.domain);
   }
 
   return {
@@ -372,7 +398,31 @@ export function finalizePlan(raw: RawPlan | null, settings: RunSettings, llmFail
   };
 }
 
-export async function buildPlan(llm: AgentLlm, settings: RunSettings, budget: Budget): Promise<ResearchPlan> {
-  const { raw, failure } = await requestPlan(llm, settings, budget);
+/**
+ * Проверка вопросов добора теми же правилами, что и у плана: язык из плана, нейтральность,
+ * отсутствие повторов с уже заданными вопросами. Возвращает не больше `limit` прошедших.
+ */
+export function screenQuestions(
+  candidates: PlanQuestion[],
+  settings: RunSettings,
+  plan: Pick<ResearchPlan, 'questions' | 'languages' | 'concepts'>,
+  limit: number,
+): { accepted: PlanQuestion[]; rejected: number } {
+  const checker = createPrivacyChecker(settings.topic, plan.concepts);
+  const pool: Pool = { items: [], keys: new Set(plan.questions.map((q) => keyOf(q.text))), rejected: 0 };
+  for (const q of candidates) {
+    if (pool.items.length >= limit) break;
+    tryAdd(pool, q, checker, plan.languages);
+  }
+  return { accepted: pool.items, rejected: pool.rejected };
+}
+
+export async function buildPlan(
+  llm: AgentLlm,
+  settings: RunSettings,
+  budget: Budget,
+  extraContext?: string[],
+): Promise<ResearchPlan> {
+  const { raw, failure } = await requestPlan(llm, settings, budget, extraContext);
   return finalizePlan(raw, settings, failure);
 }

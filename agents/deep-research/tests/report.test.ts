@@ -1,184 +1,160 @@
+import { createTestContext } from '@office/agent-sdk/testing';
 import { describe, expect, it } from 'vitest';
 import { normalizeInput } from '../src/input';
 import { finalizePlan } from '../src/plan';
-import { reportBlocks } from '../src/report/blocks';
-import { renderDocx } from '../src/report/docx';
-import { buildReport, MAX_SUMMARY_CHARS } from '../src/report/model';
+import { appendixSources, assembleReport, leadOf, sanitizeReport, stripCitations } from '../src/report/compose';
+import { diagramFromCode, parseDiagram } from '../src/report/diagrams';
+import { parseInline, parseMarkdown } from '../src/report/markdown';
 import { renderPdf } from '../src/report/pdf';
 import { SourceRegistry } from '../src/sources';
-import { fallbackSynthesis, validateSynthesis } from '../src/synthesis';
-import type { QueryLogEntry } from '../src/types';
-import { createTestContext } from '@office/agent-sdk/testing';
+import { fallbackReport } from '../src/synthesis';
+import { synthMarkdown } from './helpers';
 
-function scenario(count: number) {
-  const settings = normalizeInput({ topic: 'Защита кабелей на дне моря' });
-  const plan = finalizePlan(null, settings, 'языковая модель недоступна');
+function sources(count: number) {
   const registry = new SourceRegistry();
-  const cited: number[] = [];
   for (let i = 0; i < count; i += 1) {
-    const s = registry.add({ url: `https://example${i}.org/page`, title: `Источник ${i}`, snippet: 'текст' }, { group: 'web', lang: 'ru', question: 0 })!;
-    cited.push(s.id);
+    registry.add({ url: `https://example${i}.org/page`, title: `Источник ${i}`, snippet: 'текст' }, { group: 'web', lang: 'ru', question: 0 });
   }
-  const sources = registry.all();
-  const synthesis = validateSynthesis(
-    {
-      summary: { found: 'Найдено.', keyFindings: [{ text: 'Вывод', sources: cited.slice(0, 1) }, { text: 'Без ссылки', sources: [999] }] },
-      sections: [
-        { title: 'Раздел А', paragraphs: [{ text: 'Абзац со ссылкой [S1] и [S77]', sources: cited.slice(0, 2) }, { text: 'Выдумка', sources: [] }] },
-        { title: 'Пустой', paragraphs: [{ text: 'нет ссылок', sources: [5000] }] },
-        { title: 'Раздел Б', paragraphs: [], table: { title: 'Таблица', columns: ['A', 'B'], rows: [['1', '2', 'лишнее']], sources: cited.slice(0, 1) } },
-      ],
-      reliability: [{ id: cited[0], level: 'высокая', reason: 'причина' }],
-      manualSearch: ['каталоги выставок.'],
-    },
-    sources,
-  );
-  const queries: QueryLogEntry[] = plan.questions.map((q, i) => ({ composed: i + 1, sentOrder: i + 1, text: q.text, lang: q.lang, group: q.group, service: 'Сервис 1 · Tavily', status: 'ok', found: 1, note: '' }));
-  const report = buildReport({ settings, plan, synthesis, sources, queries, notices: ['Поисковые сервисы не ответили: 3 из 20 вопросов без ответа.'], domainsByGroup: {}, date: new Date('2026-12-02T10:00:00Z') });
-  return { report, synthesis, sources };
+  return registry.all();
 }
 
-describe('validateSynthesis', () => {
-  it('удаляет утверждения без валидных источников и пустые разделы, сдвигает надёжность не больше чем на ступень', () => {
-    const { synthesis } = scenario(3);
-    expect(synthesis.sections.map((s) => s.title)).toEqual(['Раздел А', 'Раздел Б']);
-    expect(synthesis.sections[0]!.paragraphs).toHaveLength(1);
-    expect(synthesis.keyFindings).toHaveLength(1);
-    expect(synthesis.sections[1]!.tables[0]!.rows[0]).toEqual(['1', '2']);
-    // example0.org — неизвестный сайт («низкая»); модель просит «высокая», но сдвиг только на одну ступень
-    expect(synthesis.ratings.get(1)!.level).toBe('средняя');
-  });
+const promptFor = (list: ReturnType<typeof sources>) => list.map((s) => `[S${s.id}] ${s.title} — ${s.url}`).join('\n');
 
-  it('отбрасывает разделы с заголовками удалённых разделов и не знает поля gaps', () => {
-    const { sources } = scenario(2);
-    const synthesis = validateSynthesis(
-      {
-        summary: { found: 'Итог.', keyFindings: [] },
-        sections: [
-          { title: 'Что не удалось найти', paragraphs: [{ text: 'Нет данных', sources: [1] }] },
-          { title: 'Журнал поисковых вопросов', paragraphs: [{ text: 'Вопросы', sources: [1] }] },
-          { title: 'Обнаружение', paragraphs: [{ text: 'Радары', sources: [1] }] },
-        ],
-        gaps: ['Нет цен'],
-        manualSearch: ['реестр закупок'],
-      },
-      sources,
+describe('парсер Markdown', () => {
+  it('разбирает заголовки, цитату, вложенные списки, таблицу, код и разделитель', () => {
+    const blocks = parseMarkdown(
+      [
+        '# Заголовок',
+        '> Коротко: **главное**.',
+        '',
+        '## Раздел',
+        'Абзац со [ссылкой](https://a.org/x) и `кодом`,',
+        'продолжение абзаца.',
+        '',
+        '- пункт 1',
+        '  - вложенный',
+        '- пункт 2',
+        '',
+        '1. первый',
+        '2. второй',
+        '',
+        '| A | B |',
+        '|:--|--:|',
+        '| 1 | 2 |',
+        '',
+        '```flow',
+        '{}',
+        '```',
+        '---',
+      ].join('\n'),
     );
-    expect(synthesis.sections.map((x) => x.title)).toEqual(['Обнаружение']);
-    expect(synthesis).not.toHaveProperty('gaps');
-    expect(synthesis.manualSearch).toEqual(['реестр закупок']);
+    expect(blocks.map((b) => b.type)).toEqual(['heading', 'quote', 'heading', 'paragraph', 'list', 'list', 'table', 'code', 'hr']);
+    const list = blocks[4] as Extract<(typeof blocks)[number], { type: 'list' }>;
+    expect(list.items).toHaveLength(2);
+    expect(list.items[0]!.children?.items).toHaveLength(1);
+    const table = blocks[6] as Extract<(typeof blocks)[number], { type: 'table' }>;
+    expect(table.align).toEqual(['left', 'right']);
+    expect((blocks[7] as { lang: string }).lang).toBe('flow');
   });
 
-  it('запасное сведение: дубли фактов объединены, у всех абзацев есть источник', () => {
-    const { sources } = scenario(2);
-    const fb = fallbackSynthesis(sources, [
-      { text: 'Один и тот же факт', sources: [1], question: 0 },
-      { text: 'один и тот же факт!', sources: [2], question: 1 },
+  it('разбирает жирный, курсив, код и ссылки внутри строки, не ломая snake_case', () => {
+    expect(parseInline('**жир** и *курс* и [т](https://x.org) и snake_case_name')).toEqual([
+      { type: 'strong', children: [{ type: 'text', text: 'жир' }] },
+      { type: 'text', text: ' и ' },
+      { type: 'em', children: [{ type: 'text', text: 'курс' }] },
+      { type: 'text', text: ' и ' },
+      { type: 'link', href: 'https://x.org', children: [{ type: 'text', text: 'т' }] },
+      { type: 'text', text: ' и snake_case_name' },
     ]);
-    expect(fb.simplified).toBe(true);
-    expect(fb.sections.flatMap((s) => s.paragraphs)).toHaveLength(1);
   });
 });
 
-describe('buildReport', () => {
-  it('нумерует процитированные источники, чистит номера в тексте и ставит «данных мало»', () => {
-    const { report } = scenario(3);
-    expect(report.sources.map((s) => s.n)).toEqual([1, 2]);
-    expect(report.sources.every((s) => s.url.startsWith('https://') && ['высокая', 'средняя', 'низкая'].includes(s.reliability))).toBe(true);
-    expect(report.sections[0]!.paragraphs[0]).toEqual({ text: 'Абзац со ссылкой [1] и', refs: [1, 2] });
-    expect(report.summary.lowData).toBe(true);
-    expect(report.summary.found).toContain('Открытых данных по теме мало');
-    expect(report.summary.sections).not.toContain('Что не удалось найти');
-    expect(report.summary.notices).toEqual(['Поисковые сервисы не ответили: 3 из 20 вопросов без ответа.']);
-    expect(report).not.toHaveProperty('notFound');
-    expect(report).not.toHaveProperty('queries');
+describe('диаграммы', () => {
+  it('корректные chart и flow рисуются в SVG, подписи экранируются', () => {
+    const flow = diagramFromCode('flow', '{"nodes":[{"id":"a","label":"Вход <x>"},{"id":"b","label":"Выход"}],"edges":[{"from":"a","to":"b"},{"from":"b","to":"a","label":"повтор"}]}');
+    expect(flow?.svg).toMatch(/^<svg /);
+    expect(flow?.svg).toContain('Вход &lt;x&gt;');
+    for (const spec of [
+      '{"type":"bar","labels":["A","B"],"series":[{"name":"s","values":[1,2]}]}',
+      '{"type":"line","labels":["2023","2024"],"series":[{"name":"s","values":[1,3]}]}',
+      '{"type":"pie","labels":["A","B"],"values":[30,70]}',
+      '{"type":"timeline","items":[{"date":"2023","text":"старт"},{"date":"2024","text":"рост"}]}',
+    ]) {
+      expect(diagramFromCode('chart', spec)?.svg).toMatch(/^<svg /);
+    }
   });
 
-  it('совет сведения «где искать дальше» попадает в дополнительные источники без дублей', () => {
-    const { report } = scenario(3);
-    expect(report.suggestions).toContain('каталоги выставок');
-    expect(report.suggestions.filter((s) => s === 'каталоги выставок')).toHaveLength(1);
-    expect(report.suggestions.length).toBeLessThanOrEqual(14);
-    expect(report.suggestions.join('\n')).not.toMatch(/\[S\d/);
-  });
-
-  it('если вопросы не отправлялись, сводка говорит «Поиск не выполнялся», а не «данных мало»', () => {
-    const { synthesis, sources } = scenario(3);
-    const settings = normalizeInput({ topic: 'Защита кабелей на дне моря' });
-    const plan = finalizePlan(null, settings);
-    const queries: QueryLogEntry[] = plan.questions.map((q, i) => ({ composed: i + 1, sentOrder: 0, text: q.text, lang: q.lang, group: q.group, service: '', status: 'skipped', found: 0, note: '' }));
-    const report = buildReport({ settings, plan, synthesis, sources, queries, notices: ['Поиск не выполнялся: поисковый сервис не подключён.'], domainsByGroup: {}, date: new Date() });
-    expect(report.summary.found).toContain('Поиск не выполнялся');
-    expect(report.summary.found).not.toContain('Открытых данных по теме мало');
-  });
-
-  it('ограничения запуска: не больше трёх, до 200 символов, без ссылок вида [S<n>]', () => {
-    const { synthesis, sources } = scenario(3);
-    const settings = normalizeInput({ topic: 'Защита кабелей на дне моря' });
-    const notices = ['А', 'Б', 'В', 'Г', 'Д'];
-    const report = buildReport({ settings, plan: finalizePlan(null, settings), synthesis, sources, queries: [], notices, domainsByGroup: {}, date: new Date() });
-    expect(report.summary.notices).toHaveLength(3);
-    const long = buildReport({ settings, plan: finalizePlan(null, settings), synthesis, sources, queries: [], notices: [`Г ${'длинно '.repeat(60)}`], domainsByGroup: {}, date: new Date() });
-    expect(long.summary.notices[0]!.length).toBeLessThanOrEqual(200);
-  });
-
-  it('не портит данные в тексте: «S400», «[2022]» остаются, убираются только ссылки вида [S<n>]', () => {
-    const { sources } = scenario(2);
-    const synthesis = validateSynthesis(
-      { summary: { found: 'Итог.', keyFindings: [] }, sections: [{ title: 'Раздел', paragraphs: [{ text: 'Комплекс S400 в отчёте [2022] [S2] [S999]', sources: [1] }] }] },
-      sources,
-    );
-    const settings = normalizeInput({ topic: 'Тема из слов' });
-    const report = buildReport({ settings, plan: finalizePlan(null, settings), synthesis, sources, queries: [], notices: [], domainsByGroup: {}, date: new Date() });
-    expect(report.sections[0]!.paragraphs[0]!.text).toBe('Комплекс S400 в отчёте [2022]');
-  });
-
-  it('длина краткой сводки ограничена, лишние выводы отбрасываются', () => {
-    const { report, sources } = scenario(12);
-    const long = validateSynthesis(
-      {
-        summary: { found: 'Итог.', keyFindings: Array.from({ length: 6 }, (_, i) => ({ text: `Вывод ${i} ${'слово '.repeat(70)}`, sources: [1] })) },
-        sections: [{ title: 'Раздел', paragraphs: [{ text: 'Текст', sources: [1] }] }],
-      },
-      sources,
-    );
-    const capped = buildReport({ settings: normalizeInput({ topic: 'Тема из слов' }), plan: finalizePlan(null, normalizeInput({ topic: 'Тема из слов' })), synthesis: long, sources, queries: [], notices: ['Первое ограничение.', 'Второе ограничение.'], domainsByGroup: {}, date: new Date() });
-    const size = capped.summary.found.length + capped.summary.notices.join(' ').length + capped.summary.searched.length + capped.summary.findings.reduce((n, f) => n + f.text.length, 0);
-    expect(size).toBeLessThanOrEqual(MAX_SUMMARY_CHARS);
-    expect(capped.summary.notices).toEqual(['Первое ограничение.', 'Второе ограничение.']);
-    expect(capped.summary.findings.length).toBeLessThan(6);
-    expect(report.sources.length).toBe(2);
+  it('некорректные блоки отбрасываются', () => {
+    expect(parseDiagram('chart', 'не json')).toBeNull();
+    expect(parseDiagram('chart', '{"type":"bar","labels":["A"],"series":[{"values":["много"]}]}')).toBeNull();
+    expect(parseDiagram('flow', '{"nodes":[{"id":"a"}],"edges":[]}')).toBeNull();
+    expect(parseDiagram('chart', '{"type":"radar","labels":["A"],"series":[{"values":[1]}]}')).toBeNull();
   });
 });
 
-describe('рендер docx и pdf', () => {
-  it('оба файла содержат одинаковые разделы, сводка идёт раньше подробной части, ссылки на месте', async () => {
-    const { report } = scenario(3);
-    const blocks = reportBlocks(report);
-    expect(blocks.findIndex((b) => b.kind === 'pageBreak')).toBeGreaterThan(blocks.findIndex((b) => b.kind === 'heading' && b.text === 'Краткая сводка'));
+describe('чистка отчёта модели', () => {
+  it('убирает сноски, но не трогает годы, «S400» и ссылки', () => {
+    expect(stripCitations('Факт [1]. Ещё [2, 3] и [S4]; комплекс S400 в [2022] году, [текст](https://a.org).')).toBe(
+      'Факт. Ещё и; комплекс S400 в [2022] году, [текст](https://a.org).',
+    );
+  });
+
+  it('оставляет только ссылки на найденные источники, выкидывает битые диаграммы и свой раздел «Источники»', () => {
+    const list = sources(3);
+    const clean = sanitizeReport(synthMarkdown(promptFor(list)), list, 'Запасной заголовок');
+    expect(clean.title).toBe('Как защищаются от малых дронов');
+    expect(clean.body).not.toMatch(/^# /m);
+    expect(clean.body).not.toMatch(/\[\d+(, \d+)*\]|\[S\d+\]/);
+    expect(clean.body).not.toContain('invented.example.com');
+    expect(clean.body).toContain('Выдуманная ссылка не должна остаться');
+    expect(clean.body).toContain('[открытом обзоре](https://example0.org/page)');
+    expect(clean.body).not.toContain('Источники');
+    expect(clean.body).not.toContain('много');
+    expect(clean.body).toContain('Дальность, км');
+    expect(clean.body).toContain('```flow');
+    expect(clean.linked).toEqual(['https://example0.org/page', 'https://example1.org/page']);
+    expect(leadOf(clean.body)).toMatch(/^Основу обороны составляют/);
+  });
+
+  it('приложение: сначала источники со ссылками в тексте, затем остальные из основы отчёта; компактный список', () => {
+    const list = sources(4);
+    const picked = appendixSources(list, ['https://example2.org/page'], [1, 2, 3]);
+    expect(picked.map((s) => s.id)).toEqual([3, 1, 2]);
+    const doc = assembleReport({ title: 'Заголовок', body: '> Коротко.\n\nТекст.', notices: ['Часть запросов без ответа.'], sources: picked });
+    expect(doc.markdown).toMatch(/^# Заголовок\n/);
+    expect(doc.markdown).toContain('*Примечание: Часть запросов без ответа.*');
+    expect(doc.markdown).toContain('## Источники\n\n1. [Источник 2](https://example2.org/page) — example2.org');
+    expect(doc.markdown).not.toMatch(/Надёжность|Почему так|Где искали/);
+    expect(doc.lead).toBe('Коротко.');
+  });
+
+  it('запасной отчёт без модели: честный короткий ответ и версии для проверки', () => {
+    const settings = normalizeInput({ topic: 'Защита кабелей на дне моря' });
+    const plan = { ...finalizePlan(null, settings), hypotheses: [{ id: 'H1', title: 'Версия А', thesis: 'Суть версии', verifyWhat: ['патенты'] }] };
+    const noSearch = fallbackReport({ settings, plan, sources: [], facts: [], searchRan: false });
+    expect(noSearch.simplified).toBe(true);
+    expect(noSearch.body).toContain('Поиск не выполнялся');
+    expect(noSearch.body).toContain('## Версии для проверки');
+    const list = sources(2);
+    const noModel = fallbackReport({ settings, plan, sources: list, facts: [{ text: 'Факт о кабелях', sources: [1], question: 0 }], searchRan: true });
+    expect(noModel.body).toContain('Факт о кабелях ([example0.org](https://example0.org/page))');
+    expect(noModel.basis).toEqual([1]);
+  });
+});
+
+describe('PDF из Markdown', () => {
+  it('содержит заголовок, текст, таблицу, ссылки и список источников; диаграммы не ломают рендер', async () => {
+    const list = sources(3);
+    const clean = sanitizeReport(synthMarkdown(promptFor(list)), list, 'Запасной');
+    const doc = assembleReport({ title: clean.title, body: clean.body, notices: [], sources: appendixSources(list, clean.linked, [1, 2, 3]) });
     const ctx = createTestContext();
-    await ctx.files.write('r.docx', await renderDocx(blocks, { title: report.title }));
-    await ctx.files.write('r.pdf', await renderPdf(blocks, { title: report.title }));
-    const docx = await ctx.files.readText('r.docx');
-    const pdf = await ctx.files.readText('r.pdf');
-    const norm = (s: string) => s.replace(/\s+/g, ' ');
-    for (const heading of ['Краткая сводка', 'Раздел А', 'Раздел Б', 'Где искали', 'Предлагаемые дополнительные источники', 'Источники']) {
-      expect(norm(docx)).toContain(heading);
-      expect(norm(pdf)).toContain(heading);
+    await ctx.files.write('r.pdf', await renderPdf(doc.markdown, { title: doc.title, date: new Date('2026-12-07') }));
+    const pdf = (await ctx.files.readText('r.pdf')).replace(/\s+/g, ' ');
+    for (const text of ['Как защищаются от малых дронов', '7 декабря 2026', 'Радиоэлектронная борьба', 'Сетевой перехватчик', 'Источники', 'Источник 0 — example0.org']) {
+      expect(pdf).toContain(text);
     }
-    // удалённые разделы не выводятся ни в блоках, ни в файлах
-    for (const removed of ['Что не удалось найти', 'Журнал поисковых вопросов']) {
-      expect(blocks.some((b) => b.kind === 'heading' && b.text === removed)).toBe(false);
-      expect(norm(docx)).not.toContain(removed);
-      expect(norm(pdf)).not.toContain(removed);
-    }
-    // ограничения запуска — в начале сводки, до разделов отчёта
-    for (const text of [norm(docx), norm(pdf)]) {
-      expect(text).toContain('Ограничения запуска');
-      expect(text.indexOf('Ограничения запуска')).toBeLessThan(text.indexOf('Разделы отчёта'));
-    }
-    expect(norm(docx).lastIndexOf('Раздел А')).toBeGreaterThan(norm(docx).indexOf('Главные выводы'));
-    expect(pdf).toContain('https://example0.org/page');
-    expect(norm(docx)).toContain('Надёжность');
+    expect(pdf.indexOf('Кинетические средства')).toBeLessThan(pdf.lastIndexOf('Источники'));
+    expect(pdf.match(/Источники/g)).toHaveLength(1);
+    expect(pdf).not.toMatch(/\[S\d+\]/);
   });
 });

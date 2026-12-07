@@ -36,11 +36,14 @@ afterEach(() => {
   delete process.env.OFFICE_AGENT_TOKEN;
 });
 
-async function mockLlm(verdicts: boolean[]): Promise<number> {
+async function mockLlm(verdicts: boolean[], bodies: string[] = []): Promise<number> {
   let i = 0;
   const server = http.createServer((req, res) => {
-    req.resume();
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk: string) => (body += chunk));
     req.on('end', () => {
+      bodies.push(body);
       const pass = verdicts[Math.min(i++, verdicts.length - 1)];
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ pass, reason: 'потому что' }) } }] }));
@@ -108,6 +111,20 @@ describe('runAcceptance', () => {
     expect(second.cases[0]!.reason).toContain('судья отклонил');
   });
 
+  it('llm_judge: судья получает длинный выход агента целиком', async () => {
+    const bodies: string[] = [];
+    process.env.OFFICE_LLM_URL = `http://127.0.0.1:${await mockLlm([true, true], bodies)}`;
+    const long = `${'а'.repeat(20_000)}КОНЕЦ-ОТЧЁТА`;
+    const dir = makeAgentDir({
+      case: { compare: 'llm_judge', criteria: ['в конце есть маркер'] },
+      input: { 'input.json': JSON.stringify({ text: long }) },
+      expected: { 'out.txt': long },
+    });
+    expect((await runAcceptance(dir, echo)).passed).toBe(true);
+    const prompt = JSON.parse(bodies[0]!).messages[1].content as string;
+    expect(prompt.split('КОНЕЦ-ОТЧЁТА')).toHaveLength(4);
+  });
+
   it('llm_judge: без LLM-шлюза — failed с понятной причиной', async () => {
     const report = await runAcceptance(judgeCase(), echo);
     expect(report.passed).toBe(false);
@@ -115,5 +132,27 @@ describe('runAcceptance', () => {
 
     process.env.OFFICE_LLM_URL = 'http://127.0.0.1:1';
     expect((await runAcceptance(judgeCase(), echo)).cases[0]!.reason).toContain('LLM-шлюз недоступен');
+  });
+
+  it('needs_input: автоматически продолжает приёмку без зависания и поддерживает replies в case.json', async () => {
+    const interactive = definition(async (input, ctx) => {
+      const reply = await ctx.askQuestions([{ id: 'detail', question: 'Уточнение?' }]);
+      const suffix = reply.skipped ? 'skip' : reply.answers.detail;
+      return { result: `${input.text}:${suffix}` };
+    });
+
+    const autoSkipDir = makeAgentDir({
+      case: { compare: 'fields', fields: ['result'] },
+      input: { 'input.json': '{"text":"X"}' },
+      expected: { 'output.json': '{"result":"X:skip"}' },
+    });
+    expect((await runAcceptance(autoSkipDir, interactive)).passed).toBe(true);
+
+    const withRepliesDir = makeAgentDir({
+      case: { compare: 'fields', fields: ['result'], replies: [{ detail: 'уточнено' }] },
+      input: { 'input.json': '{"text":"X"}' },
+      expected: { 'output.json': '{"result":"X:уточнено"}' },
+    });
+    expect((await runAcceptance(withRepliesDir, interactive)).passed).toBe(true);
   });
 });

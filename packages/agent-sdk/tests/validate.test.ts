@@ -63,6 +63,14 @@ describe('validate', () => {
     expect(errors.join('\n')).toMatch(/bad\.ts.*fetch/);
   }));
 
+  it('ctx.tools.fetch и ctx.askQuestions в src/ разрешены', withSrc(
+    'src/ok-tools.ts',
+    "import type { AgentContext } from '@office/agent-sdk';\nexport async function step(ctx: AgentContext) {\n  await ctx.askQuestions([{ id: 'q1', question: 'Дата?' }]);\n  const res = await ctx.tools.fetch('https://api.open-meteo.com/v1/forecast');\n  return res.json();\n}\n",
+    async () => {
+      expect((await validateAgent(agentDir)).errors).toEqual([]);
+    },
+  ));
+
   it('axios, process.env и globalThis.fetch в src/ — ошибки', withSrc(
     'src/bad.ts',
     "import axios from 'axios';\nexport const a = axios;\nexport const k = process.env.KEY;\nexport const f = globalThis.fetch;\n",

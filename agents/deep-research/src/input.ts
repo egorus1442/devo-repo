@@ -12,6 +12,8 @@ export interface RunSettings {
   explicitLanguages: string[];
   /** Слова из поля «языки», которые не удалось распознать. */
   unknownLanguages: string[];
+  /** Имена приложенных файлов из `input/`. */
+  attachments: string[];
 }
 
 const DEPTHS: Record<string, { detail: Detail; questions: number }> = {
@@ -87,7 +89,34 @@ export function guessLanguages(topic: string, questionCount: number): string[] {
   return codes.slice(0, 4);
 }
 
-export function normalizeInput(input: { topic?: unknown; depth?: unknown; languages?: unknown }): RunSettings {
+function parseAttachments(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((item): item is string => typeof item === 'string')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (Array.isArray(parsed)) return parseAttachments(parsed);
+      } catch {
+        /* одиночное имя файла */
+      }
+    }
+    return [trimmed];
+  }
+  return [];
+}
+
+export function normalizeInput(input: {
+  topic?: unknown;
+  depth?: unknown;
+  languages?: unknown;
+  attachments?: unknown;
+}): RunSettings {
   const topic = typeof input.topic === 'string' ? input.topic.replace(/\s+/g, ' ').trim() : '';
   if (!topic) throw new Error('Тема исследования не указана');
   const depthKey = typeof input.depth === 'string' && DEPTHS[input.depth.trim()] ? input.depth.trim() : DEFAULT_DEPTH;
@@ -100,5 +129,6 @@ export function normalizeInput(input: { topic?: unknown; depth?: unknown; langua
     questionCount: depth.questions,
     explicitLanguages: codes,
     unknownLanguages: unknown,
+    attachments: parseAttachments(input.attachments),
   };
 }

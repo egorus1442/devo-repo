@@ -2,27 +2,33 @@
   "schemaVersion": 1,
   "slug": "deep-research",
   "name": "Глубокий рисёрч",
-  "description": "Раздробляет тему на мелкие вопросы, ищет по интернету и открытым специальным источникам, собирает отчёт в docx и pdf",
+  "description": "Уточняет недостающие вводные, разбирает вложения и снимки, выдвигает и проверяет версии по открытым и специальным источникам, пишет понятный отчёт со схемами и графиками — на странице и в PDF",
   "input": {
     "type": "object",
     "properties": {
       "topic": {
         "type": "string",
         "format": "textarea",
-        "title": "Тема исследования",
-        "description": "Свободным текстом: что нужно найти. Поисковым сервисам уходят только мелкие нейтральные вопросы, не тема целиком"
+        "title": "Тема или задача исследования",
+        "description": "Свободным текстом: что нужно исследовать, проверить или установить. Во внешние поисковые сервисы уходят только мелкие обезличенные запросы"
+      },
+      "attachments": {
+        "type": "array",
+        "title": "Вложения: фото, документы, таблицы (необязательно)",
+        "description": "Фотографии узлов, маркировок или местности, PDF, Word, Excel, CSV — агент разберёт их и учтёт при формировании версий",
+        "items": { "type": "string", "format": "file" }
       },
       "depth": {
         "type": "string",
         "title": "Глубина отчёта",
-        "description": "Влияет на число поисковых вопросов (15, 20 или 25) и объём отчёта",
+        "description": "Влияет на число поисковых запросов (15, 20 или 25) и полноту разбора",
         "enum": ["Краткая сводка", "Краткая сводка и подробный отчёт", "Максимально подробно"],
         "default": "Краткая сводка и подробный отчёт"
       },
       "languages": {
         "type": "string",
         "title": "Языки поиска (необязательно)",
-        "description": "Например: украинский, английский, польский. Если пусто — агент выберет языки по теме"
+        "description": "Например: украинский, английский, польский. Если пусто — агент выберет языки по задаче"
       }
     },
     "required": ["topic"]
@@ -30,25 +36,22 @@
   "output": {
     "type": "object",
     "properties": {
-      "report": { "type": "string", "format": "file", "title": "Отчёт (docx)" },
-      "reportPdf": { "type": "string", "format": "file", "title": "Отчёт (pdf)" },
-      "summary": { "type": "string", "title": "Краткая сводка" },
-      "assumptions": { "type": "string", "title": "Допущения" },
-      "languages": { "type": "string", "title": "Языки поиска" },
-      "stats": { "type": "string", "title": "Итоги запуска" },
-      "searchedWhere": { "type": "array", "title": "Где искали", "items": { "type": "object" } },
-      "sources": { "type": "array", "title": "Источники и надёжность", "items": { "type": "object" } }
+      "reportPdf": { "type": "string", "format": "file", "title": "Отчёт (PDF)" },
+      "reportMd": { "type": "string", "format": "file", "title": "Отчёт (Markdown)" },
+      "title": { "type": "string", "title": "Заголовок" },
+      "summary": { "type": "string", "title": "Коротко" },
+      "markdown": { "type": "string", "title": "Отчёт" }
     }
   },
   "secrets": [
     {
       "key": "SEARCH_API_KEY",
-      "description": "Ключ первого поискового сервиса (Tavily: tvly-…, или Serper: 40 символов hex)"
+      "description": "Ключ поискового сервиса Tavily (формат tvly-…)"
     },
     {
       "key": "SEARCH_API_KEY_2",
-      "description": "Ключ второго поискового сервиса (необязательно): вопросы будут распределены между двумя сервисами"
+      "description": "Второй ключ Tavily (необязательно): поисковые вопросы будут распределены между двумя ключами"
     }
   ],
-  "limits": { "cpu": 0.5, "memoryMb": 512, "runTimeoutSec": 300 }
+  "limits": { "cpu": 0.5, "memoryMb": 512, "runTimeoutSec": 900 }
 }

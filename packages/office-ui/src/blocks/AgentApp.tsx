@@ -6,15 +6,17 @@ import { ErrorNote, Skeleton } from '../components/Feedback.js';
 import { Orb } from '../components/Orb.js';
 import { cn } from '../lib/cn.js';
 import { isEmbedded } from '../lib/embed.js';
-import type { AgentManifest, FormValues, RunView } from '../types.js';
+import type { AgentManifest, FormValues, RunReplyPayload, RunView } from '../types.js';
 import { AgentForm } from './AgentForm.js';
 import { ResultView } from './ResultView.js';
 import { RunHistory } from './RunHistory.js';
 import { RunProgress } from './RunProgress.js';
+import { RunQuestions } from './RunQuestions.js';
 
 const POLL_MS = 1000;
+const HISTORY_POLL_MS = 3000;
 
-/** Всё вместе: манифест → форма → запуск → прогресс → результат + история прогонов. */
+/** Всё вместе: манифест → форма → запуск → прогресс / уточняющие вопросы → результат + история прогонов. */
 export function AgentApp({ apiBase }: { apiBase?: string }) {
   const api = useMemo(() => new AgentApi(apiBase), [apiBase]);
   const [manifest, setManifest] = useState<AgentManifest | null>(null);
@@ -22,9 +24,53 @@ export function AgentApp({ apiBase }: { apiBase?: string }) {
   const [history, setHistory] = useState<RunView[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [replying, setReplying] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
+  const autoAttached = useRef(false);
+  const currentRunRef = useRef<RunView | null>(null);
+  currentRunRef.current = run;
 
-  const refreshHistory = useCallback(() => api.runs().then(setHistory).catch(() => undefined), [api]);
+  const poll = useCallback(
+    (id: string) => {
+      clearTimeout(timer.current);
+      api.run(id).then(
+        (next) => {
+          setRun(next);
+          if (next.status === 'queued' || next.status === 'running') {
+            timer.current = setTimeout(() => poll(id), POLL_MS);
+          } else {
+            void api.runs().then(setHistory).catch(() => undefined);
+          }
+        },
+        (e: Error) => setError(e.message),
+      );
+    },
+    [api],
+  );
+
+  const refreshHistory = useCallback(
+    () =>
+      api
+        .runs()
+        .then((items) => {
+          setHistory(items);
+          if (!autoAttached.current) {
+            autoAttached.current = true;
+            const activeItem = items.find(
+              (r) => r.status === 'queued' || r.status === 'running' || r.status === 'needs_input',
+            );
+            if (activeItem) poll(activeItem.id);
+            return;
+          }
+          const current = currentRunRef.current;
+          if (current?.status === 'needs_input') {
+            const updated = items.find((r) => r.id === current.id);
+            if (updated && updated.status !== 'needs_input') poll(current.id);
+          }
+        })
+        .catch(() => undefined),
+    [api, poll],
+  );
 
   useEffect(() => {
     api.manifest().then(
@@ -35,25 +81,15 @@ export function AgentApp({ apiBase }: { apiBase?: string }) {
       (e: Error) => setError(e.message),
     );
     void refreshHistory();
-    return () => clearTimeout(timer.current);
+    const historyInterval = setInterval(() => void refreshHistory(), HISTORY_POLL_MS);
+    return () => {
+      clearTimeout(timer.current);
+      clearInterval(historyInterval);
+    };
   }, [api, refreshHistory]);
 
-  const poll = useCallback(
-    (id: string) => {
-      clearTimeout(timer.current);
-      api.run(id).then(
-        (next) => {
-          setRun(next);
-          if (next.status === 'queued' || next.status === 'running') timer.current = setTimeout(() => poll(id), POLL_MS);
-          else void refreshHistory();
-        },
-        (e: Error) => setError(e.message),
-      );
-    },
-    [api, refreshHistory],
-  );
-
   const start = async (values: FormValues) => {
+    autoAttached.current = true;
     setError(null);
     setStarting(true);
     try {
@@ -66,14 +102,32 @@ export function AgentApp({ apiBase }: { apiBase?: string }) {
     }
   };
 
+  const reply = async (payload: RunReplyPayload) => {
+    if (!run) return;
+    setError(null);
+    setReplying(true);
+    try {
+      await api.replyRun(run.id, payload);
+      poll(run.id);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setReplying(false);
+    }
+  };
+
   const select = (item: RunView) => {
+    autoAttached.current = true;
     setError(null);
     clearTimeout(timer.current);
     setRun(item);
-    if (item.status === 'queued' || item.status === 'running') poll(item.id);
+    if (item.status === 'queued' || item.status === 'running' || item.status === 'needs_input') {
+      poll(item.id);
+    }
   };
 
   const reset = () => {
+    autoAttached.current = true;
     clearTimeout(timer.current);
     setRun(null);
   };
@@ -87,6 +141,7 @@ export function AgentApp({ apiBase }: { apiBase?: string }) {
   }
 
   const active = run?.status === 'queued' || run?.status === 'running';
+  const needsInput = run?.status === 'needs_input';
   const embedded = isEmbedded();
 
   return (
@@ -106,8 +161,18 @@ export function AgentApp({ apiBase }: { apiBase?: string }) {
         {run ? (
           <Card className="animate-rise-in">
             <CardBody className="flex flex-col gap-8 p-8">
-              {active || run.status === 'failed' ? <RunProgress run={run} /> : null}
-              {!active && <ResultView run={run} manifest={manifest} api={api} />}
+              {active || needsInput || run.status === 'failed' ? <RunProgress run={run} /> : null}
+              {needsInput && (
+                <RunQuestions
+                  key={run.updatedAt}
+                  questions={run.questions ?? []}
+                  prompt={run.questionPrompt}
+                  busy={replying}
+                  onSubmit={(answers) => void reply({ answers })}
+                  onSkip={() => void reply({ answers: {}, skipped: true })}
+                />
+              )}
+              {!active && !needsInput && <ResultView run={run} manifest={manifest} api={api} />}
               {!active && (
                 <div>
                   <Button variant="pill" onClick={reset}>

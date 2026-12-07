@@ -12,13 +12,71 @@ export type GroupId =
 
 export type Reliability = 'высокая' | 'средняя' | 'низкая';
 
+/** Режим работы агента: обзорный реферат или аналитическое расследование с версиями. */
+export type ResearchMode = 'overview' | 'investigation';
+
+/** Выжимка по одному приложенному файлу или снимку. */
+export interface AttachmentNote {
+  name: string;
+  kind: 'document' | 'table' | 'image';
+  summary: string;
+}
+
+/** Ответ пользователя на уточняющий вопрос Секретаря. */
+export interface ClarificationAnswer {
+  id: string;
+  question: string;
+  answer: string;
+}
+
+/** Внутреннее ТЗ, которое Секретарь собирает и передаёт Главному агенту. */
+export interface TaskSpec {
+  mode: ResearchMode;
+  /** Исходная формулировка темы пользователя (используется в проверке приватности). */
+  originalTopic: string;
+  /** Уточнённая цель исследования / расследования. */
+  objective: string;
+  /** Подтверждённые вводные из текста запроса, файлов, снимков и ответов человека. */
+  knownFacts: string[];
+  /** Выжимки по вложениям. */
+  attachments: AttachmentNote[];
+  /** Полученные ответы человека на уточняющие вопросы. */
+  clarifications: ClarificationAnswer[];
+  /** Пользователь нажал «Продолжить с тем, что есть». */
+  skippedClarification: boolean;
+  /** Зафиксированные допущения по оставшимся неопределённостям. */
+  assumptions: string[];
+  /** Служебные пометки для лога прогона. */
+  notes: string[];
+}
+
+/** Проверяемая версия (гипотеза), выдвинутая Главным агентом до поиска. */
+export interface Hypothesis {
+  id: string;
+  title: string;
+  thesis: string;
+  /** Какие признаки, параметры или документы подтвердят либо опровергнут версию. */
+  verifyWhat: string[];
+}
+
 /** Один мелкий поисковый вопрос плана. */
 export interface PlanQuestion {
   text: string;
   /** Код языка: uk, en, ru… */
   lang: string;
   group: GroupId;
+  /** К какой версии относится подзадача (например, H1), если план строился по версиям. */
+  hypothesisId?: string;
+  /** Искать только материалы за последний период (свежие новости, текущее состояние). */
+  recency?: Recency;
+  /** Только результаты с точным совпадением фразы в кавычках (маркировка, модель, название). */
+  exact?: boolean;
+  /** Номер раунда поиска: 1 — исходный план, 2 — добор по пробелам. */
+  round?: 1 | 2;
 }
+
+export type Recency = 'week' | 'month' | 'year';
+export const RECENCIES: readonly Recency[] = ['week', 'month', 'year'];
 
 /** Концепт темы: варианты написания на всех языках поиска (нужны для проверки нейтральности вопросов). */
 export type Concept = string[];
@@ -42,6 +100,8 @@ export interface ResearchPlan {
   extraDomains: Partial<Record<GroupId, string[]>>;
   /** Пометки о том, что пришлось упростить (критичные идут в ограничения запуска, остальные — в лог). */
   notes: string[];
+  /** Выдвинутые проверяемые версии (для режима `investigation`). */
+  hypotheses?: Hypothesis[];
 }
 
 /** Источник, найденный поиском. */
@@ -51,6 +111,8 @@ export interface Source {
   url: string;
   title: string;
   snippet: string;
+  /** Относящиеся к вопросу фрагменты полного текста страницы (если страница прочитана). */
+  content?: string;
   domain: string;
   /** Группа вопроса, который нашёл источник первым. */
   group: GroupId;

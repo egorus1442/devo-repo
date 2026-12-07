@@ -17,3 +17,221 @@
     overflow: hidden;
   }
 }
+
+/* Prose: типографика длинного текста. Обычный CSS вне @layer — модификаторы используются в агентах и не должны вырезаться. */
+.office-prose {
+  --prose-ink: #1f2328;
+  --prose-heading: #0f172a;
+  --prose-muted: #6b7280;
+  --prose-line: #e7e5e1;
+  --prose-accent: #3b6fe0;
+  --prose-accent-bg: #f2f6ff;
+  --prose-link: #2563eb;
+  color: var(--prose-ink);
+  font-size: 0.97rem;
+  line-height: 1.7;
+  max-width: 46rem;
+  overflow-wrap: anywhere;
+}
+
+.office-prose h1 {
+  color: var(--prose-heading);
+  font-size: 1.85rem;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  font-weight: 650;
+  margin: 0 0 1.1rem;
+}
+
+.office-prose h2 {
+  color: var(--prose-heading);
+  font-size: 1.28rem;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  font-weight: 620;
+  margin: 2.2rem 0 0.7rem;
+}
+
+.office-prose h3 {
+  color: var(--prose-heading);
+  font-size: 1.05rem;
+  font-weight: 620;
+  margin: 1.6rem 0 0.45rem;
+}
+
+.office-prose h4 {
+  color: var(--prose-heading);
+  font-size: 0.97rem;
+  font-weight: 620;
+  margin: 1.2rem 0 0.35rem;
+}
+
+.office-prose p {
+  margin: 0 0 0.85rem;
+}
+
+.office-prose strong {
+  font-weight: 620;
+  color: var(--prose-heading);
+}
+
+.office-prose a {
+  color: var(--prose-link);
+  text-decoration: underline;
+  text-decoration-color: rgba(37, 99, 235, 0.35);
+  text-underline-offset: 2px;
+}
+
+.office-prose a:hover {
+  text-decoration-color: currentColor;
+}
+
+.office-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+  background: #f4f3f1;
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+}
+
+.office-prose pre {
+  background: #f6f8fa;
+  border-radius: 10px;
+  padding: 0.9rem 1rem;
+  overflow-x: auto;
+  margin: 0 0 1rem;
+}
+
+.office-prose pre code {
+  background: none;
+  padding: 0;
+}
+
+.office-prose ul,
+.office-prose ol {
+  margin: 0 0 0.9rem;
+  padding-left: 1.35rem;
+}
+
+.office-prose ul {
+  list-style: disc;
+}
+
+.office-prose ol {
+  list-style: decimal;
+}
+
+.office-prose li {
+  margin: 0.25rem 0;
+  padding-left: 0.15rem;
+}
+
+.office-prose li::marker {
+  color: var(--prose-muted);
+}
+
+.office-prose li > ul,
+.office-prose li > ol {
+  margin: 0.25rem 0 0.25rem;
+}
+
+.office-prose hr {
+  border: 0;
+  border-top: 1px solid var(--prose-line);
+  margin: 2rem 0 1rem;
+}
+
+.office-prose hr + p {
+  color: var(--prose-muted);
+  font-size: 0.85rem;
+}
+
+.office-prose .office-prose-lead,
+.office-prose .office-prose-callout {
+  border-left: 3px solid var(--prose-accent);
+  background: var(--prose-accent-bg);
+  border-radius: 0 12px 12px 0;
+  padding: 1rem 1.25rem 0.2rem;
+  margin: 0 0 1.6rem;
+}
+
+.office-prose .office-prose-lead p {
+  color: var(--prose-heading);
+  font-size: 1.06rem;
+  line-height: 1.65;
+}
+
+.office-prose .office-prose-callout {
+  margin: 1rem 0 1.2rem;
+}
+
+.office-prose .office-prose-table {
+  overflow-x: auto;
+  margin: 0.4rem 0 1.3rem;
+  border: 1px solid var(--prose-line);
+  border-radius: 12px;
+}
+
+.office-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.office-prose th {
+  background: #f7f6f4;
+  color: var(--prose-heading);
+  font-weight: 600;
+  text-align: left;
+  padding: 0.6rem 0.85rem;
+  border-bottom: 1px solid var(--prose-line);
+}
+
+.office-prose td {
+  padding: 0.6rem 0.85rem;
+  vertical-align: top;
+  border-top: 1px solid #f0eeeb;
+}
+
+.office-prose tbody tr:first-child td {
+  border-top: 0;
+}
+
+.office-prose .office-prose-figure {
+  margin: 0.6rem 0 1.5rem;
+}
+
+.office-prose .office-prose-figure figcaption {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--prose-heading);
+  margin-bottom: 0.5rem;
+}
+
+.office-prose .office-prose-figure-body {
+  border: 1px solid var(--prose-line);
+  border-radius: 12px;
+  padding: 0.75rem;
+  background: #fff;
+}
+
+.office-prose .office-prose-figure-body svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.office-prose h2.office-prose-appendix {
+  font-size: 1rem;
+  color: var(--prose-muted);
+  border-top: 1px solid var(--prose-line);
+  padding-top: 1.5rem;
+  margin-top: 2.5rem;
+}
+
+.office-prose h2.office-prose-appendix + ol {
+  font-size: 0.85rem;
+  line-height: 1.55;
+  color: var(--prose-muted);
+}

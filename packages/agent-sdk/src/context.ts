@@ -1,11 +1,21 @@
 import path from 'node:path';
 import { createFiles } from './files.js';
 import { createLlm } from './llm.js';
-import type { AgentContext, AgentManifest, RunUser } from './types.js';
+import { createSecretRedactor } from './redact.js';
+import { createTools, normalizeQuestions } from './tools.js';
+import type {
+  AgentContext,
+  AgentManifest,
+  AgentQuestion,
+  AskQuestionsOptions,
+  QuestionReply,
+  RunUser,
+} from './types.js';
 
 export interface ContextHooks {
   progress(percent: number, text: string): void;
   log(text: string): void;
+  askQuestions?(questions: AgentQuestion[], opts?: AskQuestionsOptions): Promise<QuestionReply>;
 }
 
 export function createContext(params: {
@@ -20,6 +30,8 @@ export function createContext(params: {
   const { manifest, runDir, hooks } = params;
   const env = params.env ?? process.env;
   const allowed = new Set((manifest.secrets ?? []).map((s) => s.key));
+  const redact = createSecretRedactor(allowed, env);
+
   return {
     runId: params.runId,
     llm: createLlm(env),
@@ -32,8 +44,21 @@ export function createContext(params: {
       },
     },
     files: createFiles(path.join(runDir, 'input'), path.join(runDir, 'output')),
-    progress: (percent, text = '') => hooks.progress(Math.max(0, Math.min(100, Math.round(percent))), text),
-    log: (text) => hooks.log(String(text)),
+    tools: createTools({ manifest, signal: params.signal, redact }),
+    async askQuestions(questions, opts) {
+      const normalized = normalizeQuestions(questions);
+      if (normalized.length === 0) {
+        return { answers: {}, skipped: false };
+      }
+      if (!hooks.askQuestions) {
+        return { answers: {}, skipped: true };
+      }
+      const sanitizedOpts = opts?.prompt ? { ...opts, prompt: redact(opts.prompt) } : opts;
+      return hooks.askQuestions(normalized, sanitizedOpts);
+    },
+    progress: (percent, text = '') =>
+      hooks.progress(Math.max(0, Math.min(100, Math.round(percent))), redact(text)),
+    log: (text) => hooks.log(redact(String(text))),
     user: params.user,
     signal: params.signal,
   };

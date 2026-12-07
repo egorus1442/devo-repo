@@ -1,5 +1,4 @@
 import type { AgentContext } from '@office/agent-sdk';
-import { createSerperProvider } from './serper';
 import { createTavilyProvider } from './tavily';
 import type { SearchProvider } from './types';
 
@@ -13,7 +12,7 @@ export interface ProvidersResult {
 
 const SECRET_KEYS = ['SEARCH_API_KEY', 'SEARCH_API_KEY_2'] as const;
 
-/** Сервис определяется по формату ключа: tvly-… → Tavily, 40 hex → Serper, BSA… → Brave (не поддерживается). */
+/** Поисковый провайдер — Tavily (ключ формата tvly-…). Второй ключ позволяет распределять вопросы между двумя аккаунтами. */
 export function providersFromSecrets(ctx: Pick<AgentContext, 'secrets'>): ProvidersResult {
   const providers: SearchProvider[] = [];
   const notes: string[] = [];
@@ -27,16 +26,16 @@ export function providersFromSecrets(ctx: Pick<AgentContext, 'secrets'>): Provid
       if (index === 0) notes.push('Ключ поискового сервиса не задан: поиск не выполнялся.');
       return;
     }
+    if (!value) {
+      if (index === 0) notes.push('Ключ поискового сервиса не задан: поиск не выполнялся.');
+      return;
+    }
     secretValues.push(value);
     const number = providers.length + 1;
     if (value.startsWith('tvly-')) {
       providers.push(createTavilyProvider(value, `Сервис ${number} · Tavily`));
-    } else if (/^[a-f0-9]{40}$/i.test(value)) {
-      providers.push(createSerperProvider(value, `Сервис ${number} · Serper`));
-    } else if (/^BSA/.test(value)) {
-      notes.push(`Ключ ${key}: Brave Search пока не поддерживается (нет клиента с подходящей лицензией), сервис пропущен.`);
     } else {
-      notes.push(`Ключ ${key}: формат не распознан (ожидается Tavily «tvly-…» или Serper из 40 hex-символов), сервис пропущен.`);
+      notes.push(`Ключ ${key}: формат не распознан (ожидается ключ Tavily «tvly-…»), сервис пропущен.`);
     }
   });
 
