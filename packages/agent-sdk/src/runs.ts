@@ -17,7 +17,10 @@ export class RunStore {
     this.restore();
   }
 
-  /** Прогоны, прерванные перезапуском агента, помечаются как failed. */
+  /**
+   * Прогоны в состояниях `queued` / `running`, прерванные перезапуском агента, помечаются как `failed`.
+   * Прогоны в состоянии `needs_input` сохраняют вопросы и могут быть продолжены через `POST /runs/:id/reply`.
+   */
   private restore(): void {
     for (const entry of readdirSync(this.root, { withFileTypes: true })) {
       if (!entry.isDirectory() || !RUN_ID_PATTERN.test(entry.name)) continue;

@@ -11,8 +11,24 @@ describe('createBudget', () => {
     expect(budget.remaining()).toBe(RUN_BUDGET_MS - 100_000);
   });
 
-  it('бюджет запуска не превышает 5 минут с запасом', () => {
-    expect(RUN_BUDGET_MS).toBeLessThanOrEqual(285_000);
+  it('бюджет запуска соответствует лимиту 900 с с запасом на сборку PDF/DOCX', () => {
+    expect(RUN_BUDGET_MS).toBeLessThanOrEqual(855_000);
+    expect(RUN_BUDGET_MS).toBeGreaterThanOrEqual(600_000);
+  });
+
+  it('пауза на ожидание ответа пользователя (needs_input) не расходует активный бюджет', () => {
+    let t = 10_000;
+    const budget = createBudget(() => t, new AbortController().signal);
+    t += 5_000;
+    expect(budget.elapsed()).toBe(5_000);
+
+    budget.pause();
+    t += 3_600_000; // человек отвечал 1 час
+    expect(budget.elapsed()).toBe(5_000);
+
+    budget.resume();
+    t += 10_000;
+    expect(budget.elapsed()).toBe(15_000);
   });
 
   it('сигнал срабатывает по сигналу запуска', () => {

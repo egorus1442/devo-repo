@@ -1,4 +1,4 @@
-import type { GroupId } from '../types';
+import type { GroupId, Recency } from '../types';
 
 export interface SearchOptions {
   lang: string;
@@ -8,6 +8,10 @@ export interface SearchOptions {
   /** Платные и логин-сайты: исключаются из выдачи. */
   excludeDomains: string[];
   maxResults: number;
+  /** Только материалы за последний период. */
+  recency?: Recency;
+  /** Только результаты с точным совпадением фраз в кавычках. */
+  exactMatch?: boolean;
   signal: AbortSignal;
 }
 
@@ -18,11 +22,25 @@ export interface SearchHit {
   date?: string;
 }
 
+export interface ReadOptions {
+  /** Вопрос, под который отбираются фрагменты страницы (тот же, что ушёл в поиск). */
+  query: string;
+  signal: AbortSignal;
+}
+
+export interface PageText {
+  url: string;
+  /** Относящиеся к вопросу фрагменты текста страницы. */
+  text: string;
+}
+
 export interface SearchProvider {
-  readonly id: 'tavily' | 'serper';
+  readonly id: 'tavily';
   /** Название для журнала: «Сервис 1 · Tavily». */
   readonly label: string;
   search(query: string, opts: SearchOptions): Promise<SearchHit[]>;
+  /** Читает страницы и возвращает фрагменты, относящиеся к вопросу; недоступные страницы пропускаются. */
+  read?(urls: string[], opts: ReadOptions): Promise<PageText[]>;
 }
 
 /** Ошибка поиска с короткой причиной без деталей запроса и заголовков (в них может быть ключ). */

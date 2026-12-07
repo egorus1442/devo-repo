@@ -17,9 +17,14 @@ export type ScreenAction =
 
 export const initialState: ScreenState = { run: null, formKey: 0, error: null };
 
-/** Прогон идёт: сброс экрана в это время прервал бы наблюдение за ним. */
+/** Прогон активно выполняется на сервере (не ждёт ввода и не завершён). */
 export function isActive(run: RunView | null): boolean {
   return run?.status === 'queued' || run?.status === 'running';
+}
+
+/** Прогон поставлен Секретарём на паузу и ждёт ответов человека. */
+export function isNeedsInput(run: RunView | null): boolean {
+  return run?.status === 'needs_input';
 }
 
 export function screenReducer(state: ScreenState, action: ScreenAction): ScreenState {

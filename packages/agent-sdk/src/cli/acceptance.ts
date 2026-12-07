@@ -11,6 +11,8 @@ export interface CaseConfig {
   compare?: 'exact' | 'fields' | 'llm_judge';
   fields?: string[];
   criteria?: string[];
+  /** Ответы на раунды `needs_input` в приёмке (если не заданы — нажимается «Продолжить с тем, что есть»). */
+  replies?: Array<Record<string, unknown>>;
 }
 
 export interface AcceptanceCase {
@@ -59,9 +61,9 @@ function buildForm(manifest: AgentManifest, inputDir: string): FormData {
   return form;
 }
 
-async function describeDir(dir: string, output: Record<string, unknown> | null, limit = 6000): Promise<string> {
+async function describeDir(dir: string, output: Record<string, unknown> | null): Promise<string> {
   const parts: string[] = [];
-  if (output) parts.push(`output.json:\n${JSON.stringify(output, null, 2).slice(0, limit)}`);
+  if (output) parts.push(`output.json:\n${JSON.stringify(output, null, 2)}`);
   const files = createFiles(dir, dir);
   for (const name of listFiles(dir)) {
     if (name === 'output.json') continue;
@@ -71,7 +73,7 @@ async function describeDir(dir: string, output: Record<string, unknown> | null, 
       if (['.docx', '.pdf', '.txt', '.md', '.json', '.html'].includes(ext)) text = await files.readText(name);
       else if (['.xlsx', '.csv'].includes(ext)) text = JSON.stringify(await files.readTable(name));
       else text = `(бинарный файл, ${statSync(path.join(dir, name)).size} байт)`;
-      parts.push(`Файл ${name}:\n${text.slice(0, limit)}`);
+      parts.push(`Файл ${name}:\n${text}`);
     } catch (err) {
       parts.push(`Файл ${name}: не удалось прочитать (${(err as Error).message})`);
     }
@@ -128,14 +130,36 @@ interface RunResult {
   runId: string;
 }
 
-async function runExample(baseUrl: string, manifest: AgentManifest, inputDir: string): Promise<RunResult> {
+async function runExample(
+  baseUrl: string,
+  manifest: AgentManifest,
+  inputDir: string,
+  replies: Array<Record<string, unknown>> = [],
+): Promise<RunResult> {
   const post = await fetch(`${baseUrl}/runs`, { method: 'POST', body: buildForm(manifest, inputDir) });
   if (!post.ok) throw new Error(`POST /runs вернул ${post.status}: ${await post.text()}`);
   const { runId } = (await post.json()) as { runId: string };
   const deadline = Date.now() + ((manifest.limits?.runTimeoutSec ?? 300) + 15) * 1000;
+  let replyIndex = 0;
   while (Date.now() < deadline) {
     const run = (await (await fetch(`${baseUrl}/runs/${runId}`)).json()) as Omit<RunResult, 'runId'>;
     if (run.status === 'done' || run.status === 'failed') return { ...run, runId };
+    if (run.status === 'needs_input') {
+      const preset = replies[replyIndex++];
+      const body = preset
+        ? 'answers' in preset || 'skipped' in preset
+          ? preset
+          : { answers: preset }
+        : { answers: {}, skipped: true };
+      const replyRes = await fetch(`${baseUrl}/runs/${runId}/reply`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!replyRes.ok) {
+        throw new Error(`POST /runs/${runId}/reply вернул ${replyRes.status}: ${await replyRes.text()}`);
+      }
+    }
     await new Promise((r) => setTimeout(r, POLL_MS));
   }
   throw new Error('прогон не завершился вовремя');
@@ -169,7 +193,7 @@ export async function runAcceptance(agentDir: string, definition: AgentDefinitio
       }
       const compare = config.compare ?? 'exact';
       try {
-        const run = await runExample(agent.url, agent.manifest, path.join(dir, 'input'));
+        const run = await runExample(agent.url, agent.manifest, path.join(dir, 'input'), config.replies);
         if (run.status !== 'done') {
           cases.push({ id, passed: false, reason: `прогон завершился ошибкой: ${run.error ?? run.status}` });
           continue;

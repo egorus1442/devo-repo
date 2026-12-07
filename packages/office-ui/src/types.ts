@@ -22,9 +22,28 @@ export interface AgentManifest {
   description: string;
   input: ManifestObjectSchema;
   output: ManifestObjectSchema;
+  allowedHosts?: string[];
+  tools?: { allowedHosts?: string[]; fetchTimeoutMs?: number };
+  limits?: { cpu?: number; memoryMb?: number; runTimeoutSec?: number };
 }
 
-export type RunStatus = 'queued' | 'running' | 'done' | 'failed';
+export type RunStatus = 'queued' | 'running' | 'needs_input' | 'done' | 'failed';
+
+export interface RunQuestion {
+  id: string;
+  question: string;
+  hint?: string;
+  options?: string[];
+  required?: boolean;
+  placeholder?: string;
+}
+
+export interface RunReplyPayload {
+  answers?: Record<string, string>;
+  skipped?: boolean;
+  comment?: string;
+  files?: File[];
+}
 
 export interface RunView {
   id: string;
@@ -34,8 +53,11 @@ export interface RunView {
   output: Record<string, unknown> | null;
   error: string | null;
   files?: string[];
+  questions?: RunQuestion[];
+  questionPrompt?: string | null;
+  answers?: Record<string, string>;
   createdAt: string;
   updatedAt: string;
 }
 
-export type FormValues = Record<string, string | number | boolean | File | null | undefined>;
+export type FormValues = Record<string, string | number | boolean | File | File[] | null | undefined>;

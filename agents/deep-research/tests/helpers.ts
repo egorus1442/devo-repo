@@ -1,21 +1,31 @@
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
-import type { AgentLlm, ChatMessage, ChatOptions } from '@office/agent-sdk';
-import { createTestContext } from '@office/agent-sdk/testing';
+import type { AgentLlm, ChatContentPart, ChatMessage, ChatOptions } from '@office/agent-sdk';
+import { createTestContext, type MockReplyInput } from '@office/agent-sdk/testing';
 import manifest from '../agent.json';
 import type { Deps } from '../src/research';
-import type { SearchHit, SearchOptions, SearchProvider } from '../src/search/types';
+import type { PageText, ReadOptions, SearchHit, SearchOptions, SearchProvider } from '../src/search/types';
 
 export const DRONES_TOPIC = 'Найди все способы обороны от дронов и беспилотников на территории Украины и Европы';
+export const INVESTIGATION_TOPIC =
+  'На месте падения обнаружен блок телеметрии с герметичным 12-пиновым разъёмом и обогревом кварца; установи вероятное изделие и происхождение узла';
 
 /** Имена файлов, которые прогон выдал в output/ (кроме служебного output.json). */
 export function outputFiles(ctx: { runDir: string }): string[] {
   return readdirSync(path.join(ctx.runDir, 'output')).filter((name) => name !== 'output.json').sort();
 }
 
-/** Контекст теста с манифестом агента и (по желанию) ключами в env. */
-export function testContext(env: Record<string, string> = {}) {
-  return createTestContext({ manifest: manifest as never, env });
+/** Контекст теста с манифестом агента, ключами в env, файлами в input/ и заготовленными ответами на паузу. */
+export function testContext(
+  env: Record<string, string> = {},
+  extra: { inputFiles?: Record<string, Buffer | string>; replies?: MockReplyInput[] } = {},
+) {
+  return createTestContext({
+    manifest: manifest as never,
+    env,
+    inputFiles: extra.inputFiles,
+    replies: extra.replies,
+  });
 }
 
 export interface ProviderCall {
@@ -24,17 +34,35 @@ export interface ProviderCall {
   options: SearchOptions;
 }
 
-/** Фейковый поисковый сервис: фиксирует вызовы и одновременность, возвращает по 3 результата с доменов группы. */
+export interface ReadCall {
+  provider: string;
+  urls: string[];
+  options: ReadOptions;
+}
+
+/** Текст «прочитанной» страницы: по нему тесты проверяют, что извлечение получило полный текст, а не сниппет. */
+export const PAGE_MARK = 'ПОЛНЫЙ ТЕКСТ СТРАНИЦЫ';
+
+/** Фейковый поисковый сервис Tavily: фиксирует вызовы и одновременность, возвращает по 3 результата с доменов группы. */
 export function fakeProvider(
   label: string,
   calls: ProviderCall[],
-  opts: { fail?: string | ((query: string) => boolean); error?: Error } = {},
+  opts: { fail?: string | ((query: string) => boolean); error?: Error; reads?: ReadCall[]; readError?: Error } = {},
 ): SearchProvider & { maxConcurrent: number } {
   let active = 0;
   const provider = {
     id: 'tavily' as const,
     label,
     maxConcurrent: 0,
+    async read(urls: string[], options: ReadOptions): Promise<PageText[]> {
+      opts.reads?.push({ provider: label, urls, options });
+      await Promise.resolve();
+      if (opts.readError) throw opts.readError;
+      return urls.map((url) => ({
+        url,
+        text: `${PAGE_MARK} ${url}\nВ документе приведены характеристики, сроки серийного производства и объёмы поставок. `.repeat(4),
+      }));
+    },
     async search(query: string, options: SearchOptions): Promise<SearchHit[]> {
       active += 1;
       provider.maxConcurrent = Math.max(provider.maxConcurrent, active);
@@ -88,29 +116,224 @@ export const PLAN_QUESTIONS: Array<[string, string, string]> = [
   ['Radar Erkennung kleine Flugobjekte', 'de', 'web'],
 ];
 
+export type LlmCallKind = 'secretary' | 'orchestrator' | 'plan' | 'extract' | 'followup' | 'synth';
+
+/** Вопросы добора фейковой модели: первый повторяет план, второй раскрывает тему — оба должны быть отклонены. */
+export const FOLLOWUP_QUESTIONS = [
+  { q: 'battery cell production timeline report', lang: 'en', group: 'thinktank', recency: 'year' },
+  { q: '"MIL-DTL-38999" connector datasheet', lang: 'en', group: 'web', exact: true },
+  { q: 'государственная статистика поставок компонентов', lang: 'ru', group: 'registries', recency: 'decade' },
+  { q: 'jammer systems small UAS', lang: 'en', group: 'web' },
+  { q: 'дроны оборона Украина Европа', lang: 'ru', group: 'web' },
+];
+
 export interface FakeLlmOptions {
   /** Вызовы, на которых модель «падает». */
-  failOn?: Array<'plan' | 'extract' | 'synth'>;
+  failOn?: LlmCallKind[];
   available?: boolean;
-  calls?: Array<{ kind: string; model?: string; text: string }>;
+  /** Режим, который вернёт Секретарь (по умолчанию overview; если тема совпадает с INVESTIGATION_TOPIC — investigation). */
+  secretaryMode?: 'overview' | 'investigation';
+  /** Нужно ли Секретарю задать вопросы в режиме investigation. */
+  askQuestions?: boolean;
+  calls?: Array<{ kind: string; model?: string; text: string; contentParts?: ChatContentPart[] }>;
 }
 
-function kindOf(messages: ChatMessage[]): 'plan' | 'extract' | 'synth' {
-  const system = String(messages[0]?.content ?? '');
+function contentToText(content: string | ChatContentPart[] | undefined): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.map((p) => (p.type === 'text' ? p.text : `[image:${p.image_url.url.slice(0, 32)}]`)).join('\n');
+}
+
+function kindOf(messages: ChatMessage[]): LlmCallKind {
+  const system = contentToText(messages[0]?.content);
+  if (system.startsWith('Ты — Секретарь')) return 'secretary';
+  if (system.startsWith('Ты — Главный исследователь')) return 'orchestrator';
   if (system.startsWith('Ты — планировщик')) return 'plan';
   if (system.startsWith('Ты извлекаешь')) return 'extract';
+  if (system.startsWith('Ты — ведущий аналитик')) return 'followup';
   return 'synth';
 }
 
-/** Фейковая модель, отвечающая по виду запроса (план / извлечение фактов / сведение). */
+/** URL источников из запроса на сведение (строки вида «[S3] название — https://…»). */
+export function promptUrls(user: string): string[] {
+  return [...user.matchAll(/^\[S\d+\] .* — (https?:\/\/\S+)$/gm)].map((m) => m[1]!);
+}
+
+/**
+ * Ответ фейковой модели на сведение: Markdown с ловушками, которые должен вычистить код —
+ * сноски [1] и [S2], выдуманная ссылка, некорректная диаграмма и собственный раздел «Источники».
+ */
+export function synthMarkdown(user: string): string {
+  const urls = promptUrls(user);
+  const investigation = user.includes('Версии, которые нужно разобрать');
+  const versions = investigation
+    ? [
+        '## Версии',
+        '',
+        '| Версия | Вероятность | Почему |',
+        '|---|---|---|',
+        '| Бортовой модем с термостабилизацией | высокая | Совпадает схема обогрева и разъём |',
+        '| Промышленный радиомодем | средняя | Схожий температурный диапазон, иная распиновка |',
+        '| Спутниковый OEM-модуль | низкая | Другие порты |',
+        '',
+        '### Бортовой модем с термостабилизацией',
+        '',
+        `Совпадают схема термостабилизации и 12-контактный герметичный интерфейс, см. [описание узла](${urls[0]}).`,
+        '',
+      ]
+    : [];
+  return [
+    '# Как защищаются от малых дронов',
+    '',
+    '> Основу обороны составляют средства радиоэлектронной борьбы и кинетические перехватчики [1]. Их комбинируют под тип угрозы.',
+    '',
+    ...versions,
+    '## Радиоэлектронная борьба',
+    '',
+    `Подавление каналов связи и навигации описано в [открытом обзоре](${urls[0]}) [S2]. Выдуманная [ссылка](https://invented.example.com/fake) не должна остаться.`,
+    '',
+    '```flow',
+    '{"title":"Цепочка перехвата","nodes":[{"id":"d","label":"Обнаружение"},{"id":"e","label":"Подавление"},{"id":"k","label":"Перехват"}],"edges":[{"from":"d","to":"e"},{"from":"e","to":"k"}]}',
+    '```',
+    '',
+    '## Кинетические средства',
+    '',
+    `Перехватчики и сети работают на малой дальности, подробности — в [отчёте](${urls[1] ?? urls[0]}) [2, 3].`,
+    '',
+    '| Средство | Дальность |',
+    '|---|---|',
+    '| Сетевой перехватчик | 1 км |',
+    '',
+    '```chart',
+    '{"type":"bar","labels":["A","B"],"series":[{"name":"x","values":["много"]}]}',
+    '```',
+    '',
+    '```chart',
+    '{"type":"bar","title":"Дальность, км","labels":["Сети","РЭБ"],"series":[{"name":"км","values":[1,5]}]}',
+    '```',
+    '',
+    '## Источники',
+    '',
+    '1. Ссылка, которую модель дописала сама',
+  ].join('\n');
+}
+
+/** Фейковая модель, отвечающая по виду запроса (Секретарь / Главный исследователь / план / извлечение / сведение). */
 export function fakeLlm(options: FakeLlmOptions = {}): AgentLlm {
   const llm: AgentLlm = {
     available: options.available ?? true,
     async chat(messages: ChatMessage[], opts?: ChatOptions) {
       const kind = kindOf(messages);
-      const user = String(messages[1]?.content ?? '');
-      options.calls?.push({ kind, model: opts?.model, text: `${messages[0]?.content}\n${user}` });
+      const rawUser = messages[1]?.content;
+      const user = contentToText(rawUser);
+      options.calls?.push({
+        kind,
+        model: opts?.model,
+        text: `${contentToText(messages[0]?.content)}\n${user}`,
+        contentParts: Array.isArray(rawUser) ? rawUser : undefined,
+      });
       if (options.failOn?.includes(kind)) throw new Error('llm down');
+
+      if (kind === 'secretary') {
+        const isInvestigation =
+          options.secretaryMode === 'investigation' ||
+          (options.secretaryMode === undefined && user.includes('блок телеметрии'));
+        const shouldAsk = options.askQuestions ?? isInvestigation;
+        return JSON.stringify({
+          mode: isInvestigation ? 'investigation' : 'overview',
+          objective: isInvestigation
+            ? 'Установить вероятный тип изделия и происхождение блока телеметрии с 12-пиновым разъёмом и обогревом кварца'
+            : DRONES_TOPIC,
+          knownFacts: isInvestigation ? ['Герметичный 12-пиновый разъём', 'Цепь обогрева опорного кварцевого генератора'] : [],
+          attachmentSummaries: user.includes('[image:')
+            ? [{ name: 'board.png', summary: 'Плата с металлическим экраном TCXO и круглым 12-контактным разъёмом' }]
+            : [],
+          prompt: 'Уточните 2–3 детали находки, чтобы отсеять неподходящие версии',
+          questions:
+            isInvestigation && shouldAsk
+              ? [
+                  {
+                    id: 'voltage',
+                    question: 'Какое напряжение питания или номинал входного стабилизатора виден на плате?',
+                    hint: 'Позволяет разделить бортовые сети 12 В и 27 В',
+                    options: ['5 В / 12 В', '24–28 В', 'Неизвестно'],
+                  },
+                  {
+                    id: 'markings',
+                    question: 'Есть ли сохранившиеся маркировки на чипах или разъёме?',
+                    hint: 'По серии разъёма можно установить стандарт (MIL-DTL, СНЦ, M12)',
+                  },
+                  {
+                    id: 'region_date',
+                    question: 'В каком районе и в какой период обнаружен узел?',
+                    hint: 'Сужает перечень применявшихся модификаций',
+                  },
+                ]
+              : [],
+          assumptions: isInvestigation ? ['При отсутствии маркировок рассматриваются как военные, так и промышленные серии разъёмов.'] : [],
+        });
+      }
+
+      if (kind === 'orchestrator') {
+        return JSON.stringify({
+          hypotheses: [
+            {
+              id: 'H1',
+              title: 'Бортовой модем дальнобойного БПЛА с термостабилизацией OCXO/TCXO',
+              thesis: 'Обогрев кварца и 12-пиновый герметичный разъём характерны для помехозащищённых навигационно-телеметрических блоков высотных БПЛА.',
+              verifyWhat: ['патенты на термостабилизацию генераторов БПЛА', 'закупки 12-контактных разъёмов M12/MIL'],
+            },
+            {
+              id: 'H2',
+              title: 'Промышленный радиомодем ретранслятора арктического исполнения',
+              thesis: 'Узел заимствован из гражданской телеметрии ТЭК с холодным пуском до -40 °C.',
+              verifyWhat: ['каталоги промышленных УКВ/СВЧ модемов', 'реестры сертификации оборудования связи'],
+            },
+            {
+              id: 'H3',
+              title: 'Модуль спутникового терминала стороннего поставщика',
+              thesis: 'Нестандартная доработка серийного коммерческого OEM-модуля под герметичный корпус.',
+              verifyWhat: ['технические разборы аналитических центров', 'обсуждения реверс-инжиниринга на профильных форумах'],
+            },
+          ],
+          languages: ['en', 'ru', 'uk'],
+          assumptions: [],
+          concepts: [
+            { name: 'телеметрия', variants: ['телеметр', 'telemetry', 'transceiver', 'радиомодем'] },
+            { name: 'разъём', variants: ['разъем', 'разъём', 'пинов', 'connector', '12-pin', 'circular'] },
+            { name: 'кварц', variants: ['кварц', 'обогрев', 'tcxo', 'ocxo', 'oscillator', 'heater'] },
+          ],
+          sections: ['Конструктивные признаки узла', 'Сравнение серийных платформ и поставок'],
+          questions: [
+            { q: 'heated TCXO oscillator module datasheet', lang: 'en', group: 'science', hypothesisId: 'H1' },
+            { q: 'oven controlled oscillator UAV navigation patent', lang: 'en', group: 'patents', hypothesisId: 'H1' },
+            { q: 'waterproof 12-pin circular connector mil spec', lang: 'en', group: 'web', hypothesisId: 'H1' },
+            { q: 'RUSI report unmanned avionics components', lang: 'en', group: 'thinktank', hypothesisId: 'H1' },
+            { q: 'defense tender telemetry transceiver module', lang: 'en', group: 'procurement', hypothesisId: 'H1' },
+            { q: 'industrial radio modem cold start -40C', lang: 'en', group: 'web', hypothesisId: 'H2' },
+            { q: 'export control dual-use RF transceiver list', lang: 'en', group: 'registries', hypothesisId: 'H2' },
+            { q: 'satellite OEM modem pinout discussion', lang: 'en', group: 'forums', hypothesisId: 'H3' },
+            { q: 'avionics component teardown news', lang: 'en', group: 'news', hypothesisId: 'H3' },
+            { q: 'термостабилизированный генератор радиолиния статья', lang: 'ru', group: 'science', hypothesisId: 'H1' },
+            { q: 'патент подогрев опорного генератора приемопередатчик', lang: 'ru', group: 'patents', hypothesisId: 'H1' },
+            { q: 'тендер закупка герметичных разъемов 12 контактов', lang: 'ru', group: 'procurement', hypothesisId: 'H2' },
+            { q: 'промышленный радиомодем северное исполнение характеристики', lang: 'ru', group: 'web', hypothesisId: 'H2' },
+            { q: 'разбор бортовой электроники телеграм обсуждение', lang: 'ru', group: 'telegram', hypothesisId: 'H3' },
+            { q: 'огляд компонентів зв’язку аналітичний звіт', lang: 'uk', group: 'thinktank', hypothesisId: 'H1' },
+            { q: 'Prozorro закупівля радіомодемів телеметрії', lang: 'uk', group: 'procurement', hypothesisId: 'H2' },
+            { q: 'новини дослідження уламків електроніки', lang: 'uk', group: 'news', hypothesisId: 'H3' },
+            { q: 'герметичний роз’єм 12 контактів специфікація', lang: 'uk', group: 'web', hypothesisId: 'H2' },
+            { q: 'shielded RF module heater circuit design', lang: 'en', group: 'web', hypothesisId: 'H1' },
+            { q: 'ruggedized telemetry link connector pinout', lang: 'en', group: 'web', hypothesisId: 'H3' },
+          ],
+          reserve: [
+            { q: 'low phase noise OCXO vibration study', lang: 'en', group: 'science', hypothesisId: 'H1' },
+            { q: 'промышленная телеметрия герметичный корпус обзор', lang: 'ru', group: 'web', hypothesisId: 'H2' },
+          ],
+          extraSources: [{ name: 'CAR Conflict Armament Research', domain: 'conflictarmament.com', group: 'thinktank', why: 'отчёты по маркировкам узлов' }],
+        });
+      }
+
       if (kind === 'plan') {
         return JSON.stringify({
           languages: ['uk', 'en', 'ru', 'de'],
@@ -127,25 +350,17 @@ export function fakeLlm(options: FakeLlmOptions = {}): AgentLlm {
           extraSources: [{ name: 'Центр оборонных инноваций', domain: 'brave1.gov.ua', group: 'thinktank', why: 'каталог украинских разработок' }],
         });
       }
+
+      if (kind === 'followup') {
+        return JSON.stringify({ gaps: ['Нет первоисточников по срокам производства'], questions: FOLLOWUP_QUESTIONS });
+      }
+
       const ids = [...user.matchAll(/\[S(\d+)\]/g)].map((m) => Number(m[1]));
       if (kind === 'extract') {
         return JSON.stringify({ facts: ids.slice(0, 2).map((id) => ({ text: `Факт по источнику ${id}: найдены характеристики и сроки поставки.`, sources: [id] })) });
       }
-      const unique = [...new Set(ids)];
-      const chunk = (from: number, to: number) => unique.slice(from, to);
-      return JSON.stringify({
-        summary: { found: 'Тема покрыта разными типами источников.', keyFindings: [{ text: 'Главный вывод по найденному.', sources: chunk(0, 2) }] },
-        sections: [
-          { title: 'Радиоэлектронная борьба', paragraphs: [{ text: 'Подавление каналов связи и навигации.', sources: chunk(0, 3) }, { text: 'Абзац без валидной ссылки.', sources: [9999] }] },
-          {
-            title: 'Кинетические средства',
-            paragraphs: [{ text: 'Перехватчики и сети.', sources: chunk(3, 6) }],
-            table: { title: 'Сравнение средств', columns: ['Средство', 'Дальность'], rows: [['Сетевой перехватчик', '1 км']], sources: chunk(3, 4) },
-          },
-        ],
-        reliability: [{ id: unique[0], level: 'высокая', reason: 'подтверждено ведомством' }],
-        manualSearch: ['каталоги выставок вооружений'],
-      });
+
+      return synthMarkdown(user);
     },
     async chatRaw() {
       throw new Error('не используется');

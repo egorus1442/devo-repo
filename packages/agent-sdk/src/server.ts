@@ -5,11 +5,14 @@ import busboy from 'busboy';
 import { createContext } from './context.js';
 import { safeName } from './files.js';
 import { loadManifest } from './manifest.js';
+import { createSecretRedactor } from './redact.js';
 import { RUN_ID_PATTERN, RunStore } from './runs.js';
 import type {
   AgentHandler,
   AgentManifest,
+  AgentQuestion,
   ManifestField,
+  QuestionReply,
   RunRecord,
   RunUser,
   RunningAgent,
@@ -29,6 +32,9 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
@@ -46,6 +52,17 @@ class HttpError extends Error {
     message: string,
   ) {
     super(message);
+  }
+}
+
+interface PendingQuestionWaiter {
+  resolve: (reply: QuestionReply) => void;
+  reject: (err: Error) => void;
+}
+
+class ServerClosingError extends Error {
+  constructor() {
+    super('Сервер агента остановлен');
   }
 }
 
@@ -93,6 +110,24 @@ function coerce(value: unknown, field: ManifestField | undefined): unknown {
     case 'boolean':
       return value === 'true' || value === '1' || value === 'on';
     case 'array':
+      if (field.items?.format === 'file') {
+        const trimmed = value.trim();
+        if (!trimmed) return undefined;
+        if (trimmed.startsWith('[')) {
+          try {
+            const parsed = JSON.parse(trimmed) as unknown;
+            if (Array.isArray(parsed)) return parsed;
+          } catch {
+            /* одиночное имя файла */
+          }
+        }
+        return [value];
+      }
+      try {
+        return JSON.parse(value);
+      } catch {
+        throw new HttpError(400, 'Поле должно быть JSON');
+      }
     case 'object':
       try {
         return JSON.parse(value);
@@ -123,10 +158,11 @@ function uniqueName(dir: string, wanted: string): string {
   return name;
 }
 
-/** Разбор POST /runs: multipart (поля + файлы) или JSON (только поля). */
+/** Разбор POST /runs и POST /runs/:id/reply: multipart (поля + файлы) или JSON (только поля). */
 async function parseRunRequest(
   req: http.IncomingMessage,
   inputDir: string,
+  uploadedFiles?: string[],
 ): Promise<Record<string, unknown>> {
   const type = req.headers['content-type'] ?? '';
   if (type.startsWith('application/json')) {
@@ -161,7 +197,6 @@ async function parseRunRequest(
         failure = new HttpError(400, `Недопустимое имя файла в поле «${name}»`);
         return;
       }
-      fields[name] = fileName;
       const target = path.join(inputDir, fileName);
       const chunks: Buffer[] = [];
       stream.on('data', (c: Buffer) => chunks.push(c));
@@ -171,8 +206,18 @@ async function parseRunRequest(
       writes.push(
         new Promise<void>((done) => {
           stream.on('end', () => {
-            if (chunks.length === 0 && info.filename === '') delete fields[name];
-            else writeFileSync(target, Buffer.concat(chunks));
+            if (!(chunks.length === 0 && info.filename === '')) {
+              writeFileSync(target, Buffer.concat(chunks));
+              uploadedFiles?.push(fileName);
+              const existing = fields[name];
+              if (existing === undefined) {
+                fields[name] = fileName;
+              } else if (Array.isArray(existing)) {
+                existing.push(fileName);
+              } else {
+                fields[name] = [existing, fileName];
+              }
+            }
             done();
           });
         }),
@@ -184,6 +229,65 @@ async function parseRunRequest(
     });
     req.pipe(bb);
   });
+}
+
+function normalizeReplyPayload(
+  raw: Record<string, unknown>,
+  questions: AgentQuestion[],
+  uploadedFiles: string[],
+): QuestionReply {
+  const skipped =
+    raw.skipped === true || raw.skipped === 'true' || raw.skip === true || raw.skip === 'true';
+
+  const comment =
+    typeof raw.comment === 'string' && raw.comment.trim() !== '' ? raw.comment.trim() : undefined;
+
+  let rawAnswers = raw.answers;
+  if (typeof rawAnswers === 'string') {
+    try {
+      rawAnswers = JSON.parse(rawAnswers) as unknown;
+    } catch {
+      throw new HttpError(400, 'Поле answers должно быть JSON');
+    }
+  }
+
+  const answers: Record<string, string> = {};
+  if (Array.isArray(rawAnswers)) {
+    for (const item of rawAnswers) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as Record<string, unknown>;
+      const id = String(entry.id ?? entry.questionId ?? '').trim();
+      const val = entry.answer ?? entry.text ?? entry.value;
+      if (id && val !== undefined && val !== null) answers[id] = String(val);
+    }
+  } else if (rawAnswers && typeof rawAnswers === 'object') {
+    for (const [k, v] of Object.entries(rawAnswers as Record<string, unknown>)) {
+      if (v !== undefined && v !== null) answers[k] = String(v);
+    }
+  } else if (rawAnswers === undefined) {
+    const knownIds = new Set(questions.map((q) => q.id));
+    for (const [k, v] of Object.entries(raw)) {
+      if (knownIds.has(k) && typeof v === 'string') answers[k] = v;
+    }
+  } else {
+    throw new HttpError(400, 'Поле answers должно быть объектом или массивом');
+  }
+
+  if (!skipped) {
+    const missing = questions
+      .filter((q) => q.required && !(answers[q.id]?.trim()))
+      .map((q) => q.id);
+    if (missing.length > 0) {
+      throw new HttpError(400, `Не заполнены обязательные ответы: ${missing.join(', ')}`);
+    }
+  }
+
+  return {
+    answers,
+    skipped,
+    ...(comment ? { comment } : {}),
+    ...(uploadedFiles.length > 0 ? { files: uploadedFiles } : {}),
+  };
 }
 
 function listOutputFiles(runDir: string): string[] {
@@ -207,10 +311,11 @@ function normalizeOutput(output: unknown, runDir: string): Record<string, unknow
   return JSON.parse(JSON.stringify(result)) as Record<string, unknown>;
 }
 
-function publicRun(run: RunRecord, runDir: string): Omit<RunRecord, 'user'> & { files: string[] } {
+function publicRun(run: RunRecord, runDir: string): Omit<RunRecord, 'user' | 'replies'> & { files: string[] } {
   const rest: Partial<RunRecord> = { ...run };
   delete rest.user;
-  return { ...(rest as Omit<RunRecord, 'user'>), files: listOutputFiles(runDir) };
+  delete rest.replies;
+  return { ...(rest as Omit<RunRecord, 'user' | 'replies'>), files: listOutputFiles(runDir) };
 }
 
 export async function startAgent(handler: AgentHandler, opts: StartOptions = {}): Promise<RunningAgent> {
@@ -219,12 +324,33 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
   const uiDir = path.resolve(opts.uiDir ?? process.env.UI_DIR ?? 'ui/dist');
   const timeoutSec = manifest.limits?.runTimeoutSec ?? DEFAULT_TIMEOUT_SEC;
   const store = new RunStore(dataDir);
+  const waiters = new Map<string, PendingQuestionWaiter>();
+  const redact = createSecretRedactor((manifest.secrets ?? []).map((s) => s.key));
 
   async function execute(run: RunRecord, signalTimeoutMs: number): Promise<void> {
     const runDir = store.runDir(run.id);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), signalTimeoutMs);
-    store.update(run.id, { status: 'running' });
+    let remainingMs = signalTimeoutMs;
+    let sliceStartedAt = Date.now();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let roundIndex = 0;
+
+    const pauseTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+        remainingMs = Math.max(500, remainingMs - (Date.now() - sliceStartedAt));
+      }
+    };
+    const startTimer = () => {
+      if (timer !== null) clearTimeout(timer);
+      sliceStartedAt = Date.now();
+      timer = setTimeout(() => controller.abort(), remainingMs);
+    };
+
+    startTimer();
+    store.update(run.id, { status: 'running', questions: [], questionPrompt: null });
+
     const ctx = createContext({
       manifest,
       runId: run.id,
@@ -234,6 +360,50 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
       hooks: {
         progress: (percent, text) => store.update(run.id, { progress: { percent, text } }),
         log: (text) => store.appendLog(run.id, text),
+        askQuestions: async (questions, askOpts) => {
+          const latest = store.get(run.id);
+          const savedReply = latest?.replies?.[roundIndex];
+          if (savedReply) {
+            roundIndex += 1;
+            return savedReply;
+          }
+          if (controller.signal.aborted) {
+            throw new Error(`Превышено время прогона (${timeoutSec} с)`);
+          }
+          roundIndex += 1;
+          pauseTimer();
+
+          const currentPercent = latest?.progress.percent ?? 0;
+          const promptText = askOpts?.prompt ?? null;
+          store.update(run.id, {
+            status: 'needs_input',
+            questions,
+            questionPrompt: promptText,
+            progress: {
+              percent: currentPercent,
+              text: promptText ?? 'Ожидает уточнений от пользователя',
+            },
+          });
+
+          return new Promise<QuestionReply>((resolve, reject) => {
+            const onAbort = () => {
+              waiters.delete(run.id);
+              reject(new Error(`Превышено время прогона (${timeoutSec} с)`));
+            };
+            controller.signal.addEventListener('abort', onAbort, { once: true });
+            waiters.set(run.id, {
+              resolve: (reply) => {
+                controller.signal.removeEventListener('abort', onAbort);
+                startTimer();
+                resolve(reply);
+              },
+              reject: (err) => {
+                controller.signal.removeEventListener('abort', onAbort);
+                reject(err);
+              },
+            });
+          });
+        },
       },
     });
     try {
@@ -245,13 +415,27 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
       const result = await Promise.race([Promise.resolve().then(() => handler(run.input, ctx)), aborted]);
       const output = normalizeOutput(result, runDir);
       writeFileSync(path.join(runDir, 'output', 'output.json'), JSON.stringify(output, null, 2));
-      store.update(run.id, { status: 'done', output, progress: { percent: 100, text: 'Готово' } });
+      store.update(run.id, {
+        status: 'done',
+        output,
+        questions: [],
+        questionPrompt: null,
+        progress: { percent: 100, text: 'Готово' },
+      });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      if (err instanceof ServerClosingError) return;
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const message = redact(rawMessage);
       store.appendLog(run.id, `Ошибка: ${message}`);
-      store.update(run.id, { status: 'failed', error: message });
+      store.update(run.id, {
+        status: 'failed',
+        error: message,
+        questions: [],
+        questionPrompt: null,
+      });
     } finally {
-      clearTimeout(timer);
+      if (timer !== null) clearTimeout(timer);
+      waiters.delete(run.id);
     }
   }
 
@@ -270,7 +454,7 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
       }
       const missing = (manifest.input.required ?? []).filter((key) => {
         const v = input[key];
-        return v === undefined || v === null || v === '';
+        return v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
       });
       if (missing.length > 0) throw new HttpError(400, `Не заполнены обязательные поля: ${missing.join(', ')}`);
       store.update(run.id, { input });
@@ -283,13 +467,54 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
     sendJson(res, 202, { runId: run.id });
   }
 
-  function serveFile(res: http.ServerResponse, file: string, download?: string): void {
+  async function replyRun(req: http.IncomingMessage, res: http.ServerResponse, id: string): Promise<void> {
+    const run = RUN_ID_PATTERN.test(id) ? store.get(id) : undefined;
+    if (!run) throw new HttpError(404, 'Прогон не найден');
+    if (run.status !== 'needs_input') {
+      throw new HttpError(409, 'Прогон не ожидает ответа пользователя');
+    }
+
+    const inputDir = path.join(store.runDir(run.id), 'input');
+    const uploadedFiles: string[] = [];
+    const raw = await parseRunRequest(req, inputDir, uploadedFiles);
+    const reply = normalizeReplyPayload(raw, run.questions ?? [], uploadedFiles);
+
+    const nextReplies = [...(run.replies ?? []), reply];
+    const nextAnswers = { ...(run.answers ?? {}), ...reply.answers };
+    const waiter = waiters.get(run.id);
+
+    store.update(run.id, {
+      status: 'running',
+      questions: [],
+      questionPrompt: null,
+      replies: nextReplies,
+      answers: nextAnswers,
+      progress: {
+        percent: run.progress.percent,
+        text: reply.skipped ? 'Продолжаю без уточнений…' : 'Ответы получены, продолжаю…',
+      },
+    });
+
+    if (waiter) {
+      waiters.delete(run.id);
+      setImmediate(() => waiter.resolve(reply));
+    } else {
+      const resumed = store.get(run.id)!;
+      setImmediate(() => void execute(resumed, timeoutSec * 1000));
+    }
+    sendJson(res, 202, { runId: run.id, status: 'running' });
+  }
+
+  function serveFile(res: http.ServerResponse, file: string, download?: string, inline = false): void {
     const stat = statSync(file);
     const headers: http.OutgoingHttpHeaders = {
       'content-type': MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream',
       'content-length': stat.size,
     };
-    if (download) headers['content-disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(download)}`;
+    if (download) {
+      const disposition = inline ? 'inline' : 'attachment';
+      headers['content-disposition'] = `${disposition}; filename*=UTF-8''${encodeURIComponent(download)}`;
+    }
     res.writeHead(200, headers);
     createReadStream(file).pipe(res);
   }
@@ -317,6 +542,10 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
     if (pathname === '/runs' && method === 'GET') {
       return sendJson(res, 200, store.list(50).map((r) => publicRun(r, store.runDir(r.id))));
     }
+    const replyMatch = /^\/runs\/([^/]+)\/reply$/.exec(pathname);
+    if (replyMatch && method === 'POST') {
+      return replyRun(req, res, replyMatch[1]!);
+    }
     const runMatch = /^\/runs\/([^/]+)(?:\/files\/([^/]+))?$/.exec(pathname);
     if (runMatch && method === 'GET') {
       const id = runMatch[1]!;
@@ -331,7 +560,8 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
       }
       const file = path.join(store.runDir(id), 'output', name);
       if (!existsSync(file) || !statSync(file).isFile()) throw new HttpError(404, 'Файл не найден');
-      return serveFile(res, file, name);
+      const inline = url.searchParams.get('inline') === '1' || url.searchParams.get('disposition') === 'inline';
+      return serveFile(res, file, name, inline);
     }
     if (method === 'GET' && pathname === '/ui') {
       res.writeHead(301, { location: 'ui/' });
@@ -364,6 +594,10 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
     manifest,
     close: () =>
       new Promise<void>((resolve) => {
+        for (const [, waiter] of waiters) {
+          waiter.reject(new ServerClosingError());
+        }
+        waiters.clear();
         server.close(() => resolve());
         server.closeAllConnections();
       }),

@@ -26,7 +26,7 @@ export default [
     rules: {
       'no-restricted-globals': [
         'error',
-        { name: 'fetch', message: 'Сеть из агента запрещена: LLM — через ctx.llm, остальное через SDK.' },
+        { name: 'fetch', message: 'Прямой fetch из агента запрещён: LLM — через ctx.llm, внешние API — через ctx.tools.fetch.' },
         { name: 'XMLHttpRequest', message: 'Сеть из агента запрещена.' },
         { name: 'WebSocket', message: 'Сеть из агента запрещена.' },
       ],

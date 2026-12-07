@@ -15,6 +15,13 @@ export interface ManifestObjectSchema {
   required?: string[];
 }
 
+export interface AgentToolsConfig {
+  /** Белый список разрешённых хостов/доменов для `ctx.tools.fetch` (например, `api.open-meteo.com`, `*.open-meteo.com`, `dem-store:8080`). */
+  allowedHosts?: string[];
+  /** Таймаут одного запроса `ctx.tools.fetch` по умолчанию (мс). */
+  fetchTimeoutMs?: number;
+}
+
 export interface AgentManifest {
   schemaVersion: 1;
   slug: string;
@@ -23,10 +30,14 @@ export interface AgentManifest {
   input: ManifestObjectSchema;
   output: ManifestObjectSchema;
   secrets?: Array<{ key: string; description: string }>;
+  /** Белый список разрешённых хостов/доменов для `ctx.tools.fetch`. */
+  allowedHosts?: string[];
+  /** Настройки встроенных инструментов SDK (`ctx.tools`). */
+  tools?: AgentToolsConfig;
   limits?: { cpu?: number; memoryMb?: number; runTimeoutSec?: number };
 }
 
-export type RunStatus = 'queued' | 'running' | 'done' | 'failed';
+export type RunStatus = 'queued' | 'running' | 'needs_input' | 'done' | 'failed';
 
 export interface RunProgress {
   percent: number;
@@ -36,6 +47,45 @@ export interface RunProgress {
 export interface RunUser {
   id: string;
   name: string;
+}
+
+/** Уточняющий вопрос от агента к пользователю при паузе `needs_input`. */
+export interface AgentQuestion {
+  id: string;
+  question: string;
+  hint?: string;
+  options?: string[];
+  required?: boolean;
+  placeholder?: string;
+}
+
+export type AskQuestionInput =
+  | AgentQuestion
+  | {
+      id?: string;
+      question?: string;
+      text?: string;
+      hint?: string;
+      options?: string[];
+      required?: boolean;
+      placeholder?: string;
+    }
+  | string;
+
+export interface AskQuestionsOptions {
+  /** Заголовок или пояснение к блоку вопросов (также отображается в прогрессе прогона). */
+  prompt?: string;
+}
+
+export interface QuestionReply {
+  /** Ответы пользователя по `id` вопроса. */
+  answers: Record<string, string>;
+  /** Пользователь выбрал продолжение без дополнительных сведений («Продолжить с тем, что есть»). */
+  skipped: boolean;
+  /** Свободный комментарий пользователя, если передан. */
+  comment?: string;
+  /** Имена файлов, приложенных к ответу (сохранены в `input/` и доступны через `ctx.files`). */
+  files?: string[];
 }
 
 export interface RunRecord {
@@ -48,6 +98,14 @@ export interface RunRecord {
   user: RunUser | null;
   /** Значения полей входа; файловые поля содержат имя файла в input/. */
   input: Record<string, unknown>;
+  /** Активные вопросы к пользователю (заполнены при `status === 'needs_input'`). */
+  questions?: AgentQuestion[];
+  /** Пояснение агента к текущему списку вопросов. */
+  questionPrompt?: string | null;
+  /** История полученных ответов по раундам уточнений. */
+  replies?: QuestionReply[];
+  /** Сводная карта ответов пользователя по `id` вопроса. */
+  answers?: Record<string, string>;
   createdAt: string;
   updatedAt: string;
 }
@@ -102,11 +160,43 @@ export interface AgentLlm {
   chatRaw(messages: ChatMessage[], opts?: ChatOptions): Promise<unknown>;
 }
 
+export interface ToolFetchOptions {
+  method?: string;
+  headers?: Record<string, string> | Array<[string, string]> | Headers;
+  body?: string | Buffer | Uint8Array;
+  /** Таймаут запроса в мс (по умолчанию 30 000, максимум 300 000). */
+  timeoutMs?: number;
+  /** Дополнительный сигнал отмены (объединяется с `ctx.signal` и таймаутом). */
+  signal?: AbortSignal;
+}
+
+export interface ToolFetchResponse {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly statusText: string;
+  readonly url: string;
+  readonly headers: Headers;
+  text(): Promise<string>;
+  json<T = unknown>(): Promise<T>;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+export interface AgentTools {
+  /**
+   * Безопасный HTTP-запрос строго по белому списку хостов (`allowedHosts` / `tools.allowedHosts` в `agent.json`),
+   * с таймаутом, привязкой к `ctx.signal` и маскированием значений `ctx.secrets` в ошибках.
+   */
+  fetch(url: string | URL, opts?: ToolFetchOptions): Promise<ToolFetchResponse>;
+}
+
 export interface AgentContext {
   runId: string;
   llm: AgentLlm;
   secrets: { get(key: string): string };
   files: AgentFiles;
+  tools: AgentTools;
+  /** Приостанавливает прогон в статус `needs_input` и ждёт ответа пользователя через `POST /runs/:id/reply`. */
+  askQuestions(questions: AskQuestionInput[], opts?: AskQuestionsOptions): Promise<QuestionReply>;
   progress(percent: number, text?: string): void;
   log(text: string): void;
   user: RunUser;
