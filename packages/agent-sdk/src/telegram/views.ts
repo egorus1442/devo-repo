@@ -65,10 +65,8 @@ export function fieldValue(form: FormModel, draft: Draft, f: FormField): string 
 
 export function startView(manifest: AgentManifest, form: FormModel): View {
   const prompt = manifest.telegram?.prompt ?? form.text.label.toLowerCase();
+  // Название и описание Telegram уже показывает в «What can this bot do?» (setMyDescription).
   const lines = [
-    `<b>${escapeHtml(manifest.name)}</b>`,
-    escapeHtml(truncate(manifest.telegram?.intro ?? manifest.description, 600)),
-    '',
     '<b>Как пользоваться</b>',
     `1. Напишите ${escapeHtml(prompt)} одним сообщением${form.files ? ' — можно приложить фото и документы' : ''}.`,
     '2. Проверьте настройки и нажмите «Начать».',

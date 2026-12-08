@@ -192,7 +192,8 @@ describe('Telegram-канал', () => {
 
     tg.text('/start');
     const start = await until(() => sentWith('Как пользоваться'), 'приветствие');
-    expect(start.body.text).toContain('Ищу и проверяю');
+    expect(start.body.text).not.toContain('Ищу и проверяю');
+    expect(tg.calls.find((c) => c.method === 'setMyDescription')?.body.description).toContain('Ищу и проверяю');
     expect(start.body.text).toContain('Напишите тему исследования одним сообщением');
     expect(start.body.reply_markup.inline_keyboard).toEqual([[{ text: '📂 История', callback_data: 'h:0' }]]);
     expect(tg.calls.find((c) => c.method === 'setChatMenuButton')?.body.menu_button).toEqual({ type: 'commands' });
