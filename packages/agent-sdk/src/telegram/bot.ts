@@ -104,7 +104,8 @@ export class TelegramChannel {
 
   /** Команды, меню и описание бота берутся из манифеста: одинаково для любого агента. */
   private async configureBot(): Promise<void> {
-    const { manifest, appUrl } = this.opts;
+    const { manifest } = this.opts;
+    const intro = manifest.telegram?.intro ?? manifest.description;
     const calls: Array<[string, Record<string, unknown>]> = [
       ['deleteWebhook', {}],
       [
@@ -117,10 +118,11 @@ export class TelegramChannel {
           ],
         },
       ],
-      ['setMyShortDescription', { short_description: manifest.description.slice(0, 120) }],
-      ['setMyDescription', { description: `${manifest.name}\n\n${manifest.description}`.slice(0, 512) }],
+      ['setMyShortDescription', { short_description: intro.slice(0, 120) }],
+      ['setMyDescription', { description: `${manifest.name}\n\n${intro}`.slice(0, 512) }],
+      // Mini App открывается только кнопкой у готового отчёта.
+      ['setChatMenuButton', { menu_button: { type: 'commands' } }],
     ];
-    if (appUrl) calls.push(['setChatMenuButton', { menu_button: { type: 'web_app', text: 'Открыть', web_app: { url: `${appUrl}ui/` } } }]);
     for (const [method, body] of calls) {
       await this.api.call(method, body).catch((err: Error) => this.log(`${method}: ${err.message}`));
     }
@@ -221,7 +223,7 @@ export class TelegramChannel {
         await this.send(chat.chatId, { html: 'Черновик удалён.' });
         return;
       default:
-        await this.send(chat.chatId, startView(this.opts.manifest, this.form, this.opts.appUrl));
+        await this.send(chat.chatId, startView(this.opts.manifest, this.form));
     }
   }
 

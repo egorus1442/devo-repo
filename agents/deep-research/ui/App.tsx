@@ -10,6 +10,7 @@ import {
   type FormValues,
   initialRunId,
   isEmbedded,
+  isTelegramApp,
   Orb,
   RunHistory,
   type RunReplyPayload,
@@ -157,6 +158,22 @@ export function App() {
   }
 
   const embedded = isEmbedded();
+
+  // В Telegram запуск и история живут в чате бота, а Mini App только показывает отчёт.
+  if (isTelegramApp()) {
+    return (
+      <main className="px-3 pb-6 pt-3">
+        <ErrorNote>{error}</ErrorNote>
+        {run ? (
+          <ResultPanel run={run} manifest={manifest} api={api} replying={replying} onReply={reply} />
+        ) : autoAttached.current ? (
+          <p className="px-2 py-10 text-center text-[0.9375rem] text-ink-muted">Отчёт не найден. Откройте его кнопкой из чата с ботом.</p>
+        ) : (
+          <Skeleton className="h-40 w-full" />
+        )}
+      </main>
+    );
+  }
 
   return (
     <main className={cn('grid gap-10 lg:grid-cols-[1fr_16rem]', embedded ? 'pb-2 pt-1' : 'mx-auto max-w-5xl px-6 py-14')}>

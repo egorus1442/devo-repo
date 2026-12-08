@@ -17,6 +17,7 @@ const manifest: Partial<AgentManifest> = {
   slug: 'research',
   name: 'Рисёрч',
   description: 'Исследует тему',
+  telegram: { intro: 'Ищу и проверяю', prompt: 'тему исследования' },
   input: {
     type: 'object',
     properties: {
@@ -191,7 +192,10 @@ describe('Telegram-канал', () => {
 
     tg.text('/start');
     const start = await until(() => sentWith('Как пользоваться'), 'приветствие');
-    expect(start.body.reply_markup.inline_keyboard[0][1].web_app.url).toBe('https://devo.example/office/tg/research/ui/');
+    expect(start.body.text).toContain('Ищу и проверяю');
+    expect(start.body.text).toContain('Напишите тему исследования одним сообщением');
+    expect(start.body.reply_markup.inline_keyboard).toEqual([[{ text: '📂 История', callback_data: 'h:0' }]]);
+    expect(tg.calls.find((c) => c.method === 'setChatMenuButton')?.body.menu_button).toEqual({ type: 'commands' });
 
     tg.text('Литиевые батареи');
     tg.photo();

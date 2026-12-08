@@ -63,20 +63,19 @@ export function fieldValue(form: FormModel, draft: Draft, f: FormField): string 
   return '';
 }
 
-export function startView(manifest: AgentManifest, form: FormModel, appUrl?: string): View {
+export function startView(manifest: AgentManifest, form: FormModel): View {
+  const prompt = manifest.telegram?.prompt ?? form.text.label.toLowerCase();
   const lines = [
-    `👋 <b>${escapeHtml(manifest.name)}</b>`,
-    escapeHtml(truncate(manifest.description, 600)),
+    `<b>${escapeHtml(manifest.name)}</b>`,
+    escapeHtml(truncate(manifest.telegram?.intro ?? manifest.description, 600)),
     '',
     '<b>Как пользоваться</b>',
-    `1. Напишите ${escapeHtml(form.text.label.toLowerCase())} одним сообщением${form.files ? ' — можно приложить фото и документы' : ''}.`,
+    `1. Напишите ${escapeHtml(prompt)} одним сообщением${form.files ? ' — можно приложить фото и документы' : ''}.`,
     '2. Проверьте настройки и нажмите «Начать».',
     '3. Если понадобятся уточнения — спрошу здесь же.',
     '4. Готовый результат придёт в этот чат.',
   ];
-  const keyboard: InlineKeyboard = [[{ text: '📂 История', callback_data: 'h:0' }]];
-  if (appUrl) keyboard[0]!.push({ text: '🖥 Открыть приложение', web_app: { url: `${appUrl}ui/` } });
-  return { html: lines.join('\n'), keyboard };
+  return { html: lines.join('\n'), keyboard: [[{ text: '📂 История', callback_data: 'h:0' }]] };
 }
 
 export function deniedView(userId: number, username?: string): View {

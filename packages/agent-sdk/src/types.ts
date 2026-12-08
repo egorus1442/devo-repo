@@ -35,6 +35,13 @@ export interface AgentManifest {
   /** Настройки встроенных инструментов SDK (`ctx.tools`). */
   tools?: AgentToolsConfig;
   limits?: { cpu?: number; memoryMb?: number; runTimeoutSec?: number };
+  /** Тексты Telegram-бота; без них берутся `description` и заголовок текстового поля. */
+  telegram?: {
+    /** Приветствие под названием агента. */
+    intro?: string;
+    /** Что прислать, в винительном падеже: «Напишите <prompt> одним сообщением». */
+    prompt?: string;
+  };
 }
 
 export type RunStatus = 'queued' | 'running' | 'needs_input' | 'done' | 'failed';

@@ -44,7 +44,7 @@ export function ResultPanel({
   api: AgentApi;
   replying?: boolean;
   onReply?: (payload: RunReplyPayload) => void;
-  onNewRun: () => void;
+  onNewRun?: () => void;
 }) {
   const active = isActive(run);
   const needsInput = isNeedsInput(run);
@@ -60,9 +60,11 @@ export function ResultPanel({
         {!active && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
-              <Button variant="pill" onClick={onNewRun}>
-                Новый запуск
-              </Button>
+              {onNewRun && (
+                <Button variant="pill" onClick={onNewRun}>
+                  Новый запуск
+                </Button>
+              )}
               {needsInput && <RunStatusBadge status={run.status} />}
             </div>
             {run.status === 'done' && (pdfFile || mdFile) && (
