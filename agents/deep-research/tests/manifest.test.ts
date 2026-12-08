@@ -31,7 +31,12 @@ describe('манифест агента', () => {
     expect(manifest.output.properties.reportPdf.format).toBe('file');
     expect(manifest.output.properties.reportMd.format).toBe('file');
     expect(manifest.output.properties.markdown.type).toBe('string');
-    expect(manifest.secrets.map((s) => s.key)).toEqual(['SEARCH_API_KEY', 'SEARCH_API_KEY_2']);
+    expect(manifest.secrets.map((s) => s.key)).toEqual([
+      'SEARCH_API_KEY',
+      'SEARCH_API_KEY_2',
+      'TELEGRAM_BOT_TOKEN',
+      'TELEGRAM_ALLOWED_USERS',
+    ]);
     expect(manifest.limits.runTimeoutSec).toBe(900);
   });
 });

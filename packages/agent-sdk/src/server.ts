@@ -7,6 +7,7 @@ import { safeName } from './files.js';
 import { loadManifest } from './manifest.js';
 import { createSecretRedactor } from './redact.js';
 import { RUN_ID_PATTERN, RunStore } from './runs.js';
+import { TelegramChannel, authorizeTelegram, telegramSettings } from './telegram/index.js';
 import type {
   AgentHandler,
   AgentManifest,
@@ -325,7 +326,8 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
   const timeoutSec = manifest.limits?.runTimeoutSec ?? DEFAULT_TIMEOUT_SEC;
   const store = new RunStore(dataDir);
   const waiters = new Map<string, PendingQuestionWaiter>();
-  const redact = createSecretRedactor((manifest.secrets ?? []).map((s) => s.key));
+  const redact = createSecretRedactor([...(manifest.secrets ?? []).map((s) => s.key), 'TELEGRAM_BOT_TOKEN']);
+  const telegram = telegramSettings();
 
   async function execute(run: RunRecord, signalTimeoutMs: number): Promise<void> {
     const runDir = store.runDir(run.id);
@@ -531,10 +533,27 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
     serveFile(res, file);
   }
 
+  /**
+   * Публичный вход платформы (Telegram Mini App) помечает запросы X-Office-Channel. Статика UI
+   * открыта, к данным пускаем только по подписи Telegram пользователя из списка доступа.
+   */
+  function authorizeChannel(req: http.IncomingMessage, url: URL, method: string): void {
+    if (req.headers['x-office-channel'] === undefined) return;
+    const { pathname } = url;
+    if (method === 'GET' && (pathname === '/health' || pathname === '/ui' || pathname.startsWith('/ui/'))) return;
+    if (req.headers['x-office-channel'] !== 'telegram') throw new HttpError(403, 'Неизвестный канал');
+    const header = req.headers['x-telegram-init-data'];
+    const initData = (Array.isArray(header) ? header[0] : header) ?? url.searchParams.get('tgInitData') ?? '';
+    const auth = authorizeTelegram(telegram, initData);
+    if ('status' in auth) throw new HttpError(auth.status, auth.error);
+    req.headers['x-office-user'] = JSON.stringify(auth.user);
+  }
+
   async function route(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const { pathname } = url;
     const method = req.method ?? 'GET';
+    authorizeChannel(req, url, method);
 
     if (method === 'GET' && pathname === '/health') return sendJson(res, 200, { ok: true });
     if (method === 'GET' && pathname === '/manifest') return sendJson(res, 200, manifest);
@@ -588,18 +607,35 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
   const address = server.address();
   const actualPort = typeof address === 'object' && address ? address.port : port;
 
+  let channel: TelegramChannel | null = null;
+  if (telegram.pollingEnabled && telegram.token) {
+    channel = new TelegramChannel({
+      token: telegram.token,
+      allowList: telegram.allowList,
+      manifest,
+      agentUrl: `http://127.0.0.1:${actualPort}`,
+      dataDir,
+      appUrl: telegram.appUrl,
+    });
+    // Сбой Telegram не должен мешать агенту работать через Devo.
+    channel.start().catch((err: Error) => console.error(`[telegram] не запустился: ${redact(err.message)}`));
+    if (telegram.allowList.empty) console.warn('[telegram] TELEGRAM_ALLOWED_USERS пуст — бот никого не пустит');
+  }
+
   return {
     port: actualPort,
     url: `http://127.0.0.1:${actualPort}`,
     manifest,
-    close: () =>
-      new Promise<void>((resolve) => {
+    close: async () => {
+      await channel?.stop();
+      await new Promise<void>((resolve) => {
         for (const [, waiter] of waiters) {
           waiter.reject(new ServerClosingError());
         }
         waiters.clear();
         server.close(() => resolve());
         server.closeAllConnections();
-      }),
+      });
+    },
   };
 }

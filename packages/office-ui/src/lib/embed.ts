@@ -1,9 +1,13 @@
+import { isTelegramApp } from './telegram.js';
+
 /** Сообщение окну офиса с высотой контента: офис подгоняет под неё iframe. */
 export const EMBED_HEIGHT_MESSAGE = 'office-ui:height';
 
 /** UI открыт во фрейме офиса: шапку агента и фон рисует сама страница офиса. */
 export function isEmbedded(): boolean {
   if (typeof window === 'undefined') return false;
+  // Telegram Web открывает Mini App во фрейме, но это самостоятельная страница, не окно офиса.
+  if (isTelegramApp()) return false;
   try {
     return window.self !== window.top;
   } catch {

@@ -51,6 +51,14 @@
     {
       "key": "SEARCH_API_KEY_2",
       "description": "Второй ключ Tavily (необязательно): поисковые вопросы будут распределены между двумя ключами"
+    },
+    {
+      "key": "TELEGRAM_BOT_TOKEN",
+      "description": "Токен Telegram-бота от @BotFather (необязательно): агентом можно будет пользоваться из Telegram"
+    },
+    {
+      "key": "TELEGRAM_ALLOWED_USERS",
+      "description": "Кто может пользоваться ботом: Telegram-ники (@name) и/или числовые ID через запятую"
     }
   ],
   "limits": { "cpu": 0.5, "memoryMb": 512, "runTimeoutSec": 900 }

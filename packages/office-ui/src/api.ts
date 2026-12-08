@@ -1,3 +1,4 @@
+import { telegramInitData } from './lib/telegram.js';
 import type { AgentManifest, FormValues, RunReplyPayload, RunView } from './types.js';
 
 /**
@@ -9,10 +10,19 @@ export function defaultApiBase(): string {
 }
 
 export class AgentApi {
+  /** В Telegram Mini App каждый запрос несёт подпись Telegram: по ней агент узнаёт пользователя. */
+  private readonly initData = telegramInitData();
+
   constructor(private readonly base: string = defaultApiBase()) {}
 
   private url(path: string): string {
     return new URL(path, this.base).toString();
+  }
+
+  private fetch(path: string, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers);
+    if (this.initData) headers.set('x-telegram-init-data', this.initData);
+    return fetch(this.url(path), { ...init, headers });
   }
 
   private async json<T>(res: Response): Promise<T> {
@@ -29,7 +39,7 @@ export class AgentApi {
   }
 
   manifest(): Promise<AgentManifest> {
-    return fetch(this.url('manifest')).then((r) => this.json<AgentManifest>(r));
+    return this.fetch('manifest').then((r) => this.json<AgentManifest>(r));
   }
 
   async createRun(values: FormValues): Promise<string> {
@@ -46,7 +56,7 @@ export class AgentApi {
       }
       form.append(key, value instanceof File ? value : String(value));
     }
-    const res = await fetch(this.url('runs'), { method: 'POST', body: form });
+    const res = await this.fetch('runs', { method: 'POST', body: form });
     return (await this.json<{ runId: string }>(res)).runId;
   }
 
@@ -66,7 +76,7 @@ export class AgentApi {
       if (payload.skipped !== undefined) form.append('skipped', String(payload.skipped));
       if (payload.comment) form.append('comment', payload.comment);
       payload.files.forEach((file, index) => form.append(`file_${index + 1}`, file));
-      const res = await fetch(this.url(`runs/${encodeURIComponent(id)}/reply`), {
+      const res = await this.fetch(`runs/${encodeURIComponent(id)}/reply`, {
         method: 'POST',
         body: form,
       });
@@ -74,7 +84,7 @@ export class AgentApi {
       return;
     }
 
-    const res = await fetch(this.url(`runs/${encodeURIComponent(id)}/reply`), {
+    const res = await this.fetch(`runs/${encodeURIComponent(id)}/reply`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -87,15 +97,18 @@ export class AgentApi {
   }
 
   run(id: string): Promise<RunView> {
-    return fetch(this.url(`runs/${id}`)).then((r) => this.json<RunView>(r));
+    return this.fetch(`runs/${id}`).then((r) => this.json<RunView>(r));
   }
 
   runs(): Promise<RunView[]> {
-    return fetch(this.url('runs')).then((r) => this.json<RunView[]>(r));
+    return this.fetch('runs').then((r) => this.json<RunView[]>(r));
   }
 
+  /** Ссылку открывает браузер без наших заголовков, поэтому подпись Telegram идёт в query. */
   fileUrl(runId: string, name: string, opts?: { inline?: boolean }): string {
-    const base = this.url(`runs/${runId}/files/${encodeURIComponent(name)}`);
-    return opts?.inline ? `${base}?inline=1` : base;
+    const url = new URL(this.url(`runs/${runId}/files/${encodeURIComponent(name)}`));
+    if (opts?.inline) url.searchParams.set('inline', '1');
+    if (this.initData) url.searchParams.set('tgInitData', this.initData);
+    return url.toString();
   }
 }

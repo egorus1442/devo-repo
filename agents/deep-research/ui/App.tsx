@@ -8,6 +8,7 @@ import {
   ErrorNote,
   Eyebrow,
   type FormValues,
+  initialRunId,
   isEmbedded,
   Orb,
   RunHistory,
@@ -67,6 +68,13 @@ export function App() {
           setHistory(items);
           if (!autoAttached.current) {
             autoAttached.current = true;
+            const requested = initialRunId();
+            const linked = requested ? items.find((r) => r.id === requested) : undefined;
+            if (linked) {
+              dispatch({ type: 'selected', run: linked });
+              if (isActive(linked) || isNeedsInput(linked)) poll(linked.id);
+              return;
+            }
             const live = items.find((r) => isActive(r) || isNeedsInput(r));
             if (live) poll(live.id);
             return;
