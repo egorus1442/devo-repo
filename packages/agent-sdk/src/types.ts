@@ -194,6 +194,70 @@ export interface AgentTools {
    * с таймаутом, привязкой к `ctx.signal` и маскированием значений `ctx.secrets` в ошибках.
    */
   fetch(url: string | URL, opts?: ToolFetchOptions): Promise<ToolFetchResponse>;
+  /**
+   * Изолированный запуск Python (`python3 -I -B`) для точных расчётов: пустое окружение, без сети,
+   * без подпроцессов, файлы только во временной папке. Данные — в `INPUT`, ответ — в `RESULT`.
+   */
+  runPython(opts: RunPythonOptions): Promise<RunPythonResult>;
+  /**
+   * Ожидание долгой внешней задачи короткими опросами без удержания длинного соединения,
+   * с индивидуальным таймаутом шага и автоматическим продлением прогона по активности.
+   */
+  pollJob<T = unknown>(opts: PollJobOptions<T>): Promise<T>;
+}
+
+export type PollJobState<T = unknown> =
+  | { status: 'pending'; progressPercent?: number; message?: string }
+  | { status: 'done'; result: T }
+  | { status: 'failed'; error: string };
+
+export interface PollJobProgressInfo {
+  jobId: string;
+  attempt: number;
+  elapsedMs: number;
+  progressPercent?: number;
+  message?: string;
+}
+
+export interface PollJobOptions<T = unknown> {
+  /** Запуск внешней задачи; если не задан — используется `jobId = 'job'`. */
+  start?: (signal: AbortSignal) => Promise<string>;
+  /** Короткая проверка состояния задачи. */
+  check: (jobId: string, signal: AbortSignal, attempt: number) => Promise<PollJobState<T>>;
+  /** Интервал между опросами в мс (по умолчанию 3 000, минимум 20). */
+  intervalMs?: number;
+  /** Общий таймаут ожидания задачи в мс (по умолчанию 3 600 000, максимум 14 400 000). */
+  timeoutMs?: number;
+  /** Таймаут одного вызова `start` / `check` в мс (по умолчанию 30 000). */
+  checkTimeoutMs?: number;
+  /** Обратный вызов прогресса на каждом опросе. */
+  onProgress?: (info: PollJobProgressInfo) => void;
+  /** Дополнительный сигнал отмены. */
+  signal?: AbortSignal;
+}
+
+export interface RunPythonOptions {
+  /** Самодостаточный Python-код; входные данные доступны как `INPUT`, ответ кладётся в `RESULT`. */
+  code: string;
+  /** JSON-сериализуемые входные данные (`INPUT`). */
+  input?: Record<string, unknown>;
+  /** Таймаут в мс (по умолчанию 15 000, максимум 120 000). */
+  timeoutMs?: number;
+  /** Лимит адресного пространства в МБ (по умолчанию 512). */
+  maxMemoryMb?: number;
+  /** Дополнительный сигнал отмены (объединяется с `ctx.signal`). */
+  signal?: AbortSignal;
+}
+
+export interface RunPythonResult {
+  ok: boolean;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  /** `RESULT` из кода (или JSON из последней строки stdout). */
+  result?: unknown;
+  timedOut?: boolean;
+  durationMs: number;
 }
 
 export interface AgentContext {
@@ -226,6 +290,8 @@ export interface StartOptions {
   manifest?: AgentManifest;
   /** Каталог статики UI; по умолчанию ./ui/dist. */
   uiDir?: string;
+  /** Жёсткий потолок суммарного активного времени прогона (с учётом heartbeat), сек. */
+  maxTotalTimeoutSec?: number;
 }
 
 export interface RunningAgent {

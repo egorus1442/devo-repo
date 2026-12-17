@@ -8,10 +8,28 @@ import type {
   ChatMessage,
   TableRow,
 } from '@office/agent-sdk';
+import {
+  buildMultimodalUserContent,
+  formatAttachmentsForPrompt,
+  type FormatAttachmentsOptions,
+  MAX_DOC_CHARS,
+  MAX_TABLE_CHARS,
+  MAX_TABLE_ROWS,
+} from './attachments';
 import { SECRETARY_LIMIT_MS, type Budget } from './budget';
+import { prepareImageForLlm, type PreparedImage, PROVIDER_MAX_IMAGE_BYTES } from './images';
 import type { RunSettings } from './input';
 import { asString, asStringArray, chatJson } from './llmJson';
-import type { AttachmentNote, ClarificationAnswer, ResearchMode, TaskSpec } from './types';
+import type { AttachmentNote, AttachmentTableMeta, ClarificationAnswer, ResearchMode, TaskSpec } from './types';
+
+export {
+  buildMultimodalUserContent,
+  formatAttachmentsForPrompt,
+  type FormatAttachmentsOptions,
+  MAX_DOC_CHARS,
+  MAX_TABLE_CHARS,
+  MAX_TABLE_ROWS,
+};
 
 const IMAGE_MIMES: Record<string, string> = {
   '.png': 'image/png',
@@ -22,9 +40,7 @@ const IMAGE_MIMES: Record<string, string> = {
 };
 
 const TABLE_EXTS = new Set(['.xlsx', '.csv', '.tsv']);
-const MAX_DOC_CHARS = 4_000;
-const MAX_TABLE_ROWS = 30;
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_IMAGES = 4;
 const MIN_QUESTIONS = 2;
 const MAX_QUESTIONS = 5;
@@ -32,22 +48,47 @@ const MAX_QUESTIONS = 5;
 export interface ParsedAttachment {
   name: string;
   kind: 'document' | 'table' | 'image';
-  /** Извлечённый текст для документов и таблиц. */
+  /** Извлечённый текст для документов (до 24 000 символов) и превью для таблиц (до 60 строк и 16 000 символов). */
   text?: string;
   /** Data URL для передачи снимка в мультимодальный `llm.chat`. */
   dataUrl?: string;
+  /** Метаданные таблицы (все колонки и размер). */
+  tableMeta?: AttachmentTableMeta;
 }
 
-function formatTableExcerpt(rows: TableRow[]): string {
-  if (rows.length === 0) return '(таблица пуста)';
+function parseTableAttachment(rows: TableRow[]): { text: string; tableMeta: AttachmentTableMeta } {
+  const columns = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  if (rows.length === 0) {
+    return {
+      text: '(таблица пуста)',
+      tableMeta: { columns, totalRows: 0, sampleRows: 0 },
+    };
+  }
   const sample = rows.slice(0, MAX_TABLE_ROWS);
-  const columns = [...new Set(sample.flatMap((r) => Object.keys(r)))].slice(0, 12);
   const header = columns.join(' | ');
   const body = sample.map((row) =>
-    columns.map((col) => String(row[col] ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)).join(' | '),
+    columns.map((col) => String(row[col] ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)).join(' | '),
   );
-  const suffix = rows.length > MAX_TABLE_ROWS ? `\n… ещё строк: ${rows.length - MAX_TABLE_ROWS}` : '';
-  return `${header}\n${body.join('\n')}${suffix}`.slice(0, MAX_DOC_CHARS);
+  const suffix = rows.length > sample.length ? `\n… ещё строк: ${rows.length - sample.length}` : '';
+  const text = `${header}\n${body.join('\n')}${suffix}`.slice(0, MAX_TABLE_CHARS);
+  return {
+    text,
+    tableMeta: {
+      columns,
+      totalRows: rows.length,
+      sampleRows: sample.length,
+    },
+  };
+}
+
+function normalizeDocumentText(rawText: string): string {
+  return rawText
+    .replace(/\r\n?/g, '\n')
+    .replace(/[^\S\n]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, MAX_DOC_CHARS);
 }
 
 /** Читает вложения из `input/`: документы и таблицы — в текст, изображения — в base64 data URL. */
@@ -73,14 +114,24 @@ export async function readInputAttachments(
       try {
         const buf = await files.read(name);
         if (buf.byteLength > MAX_IMAGE_BYTES) {
-          notes.push(`Снимок «${name}» больше 8 МБ и пропущен.`);
+          notes.push(`Снимок «${name}» больше 25 МБ и пропущен.`);
           continue;
+        }
+        let image: PreparedImage;
+        try {
+          image = await prepareImageForLlm(buf, mime);
+        } catch {
+          if (buf.byteLength > PROVIDER_MAX_IMAGE_BYTES) {
+            notes.push(`Снимок «${name}» не удалось уменьшить, а в исходном виде он слишком большой — пропущен.`);
+            continue;
+          }
+          image = { mime, data: buf, resized: false };
         }
         imageCount += 1;
         parsed.push({
           name,
           kind: 'image',
-          dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+          dataUrl: `data:${image.mime};base64,${image.data.toString('base64')}`,
         });
       } catch {
         notes.push(`Не удалось прочитать изображение «${name}».`);
@@ -91,7 +142,8 @@ export async function readInputAttachments(
     if (TABLE_EXTS.has(ext)) {
       try {
         const rows = await files.readTable(name);
-        parsed.push({ name, kind: 'table', text: formatTableExcerpt(rows) });
+        const { text, tableMeta } = parseTableAttachment(rows);
+        parsed.push({ name, kind: 'table', text, tableMeta });
       } catch {
         notes.push(`Не удалось разобрать таблицу «${name}».`);
       }
@@ -100,7 +152,7 @@ export async function readInputAttachments(
 
     try {
       const rawText = await files.readText(name);
-      const clean = rawText.replace(/\s+/g, ' ').trim().slice(0, MAX_DOC_CHARS);
+      const clean = normalizeDocumentText(rawText);
       parsed.push({ name, kind: 'document', text: clean || '(пустой документ)' });
     } catch {
       notes.push(`Не удалось прочитать документ «${name}».`);
@@ -188,7 +240,13 @@ function buildSecretaryMessages(settings: RunSettings, attachments: ParsedAttach
 
   const docBlocks = attachments
     .filter((a) => a.kind !== 'image')
-    .map((a) => `Вложение «${a.name}» (${a.kind === 'table' ? 'таблица' : 'документ'}):\n${a.text ?? ''}`);
+    .map((a) => {
+      if (a.kind === 'table' && a.tableMeta) {
+        const cols = a.tableMeta.columns.length > 0 ? `; колонки: ${a.tableMeta.columns.join(', ')}` : '';
+        return `Вложение «${a.name}» (таблица, строк: ${a.tableMeta.totalRows}${cols}):\n${a.text ?? ''}`;
+      }
+      return `Вложение «${a.name}» (${a.kind === 'table' ? 'таблица' : 'документ'}):\n${a.text ?? ''}`;
+    });
 
   const imageNames = attachments.filter((a) => a.kind === 'image').map((a) => a.name);
   const textContent = [
@@ -199,39 +257,31 @@ function buildSecretaryMessages(settings: RunSettings, attachments: ParsedAttach
     .filter(Boolean)
     .join('\n\n');
 
-  const images = attachments.filter((a) => a.kind === 'image' && a.dataUrl);
-  if (images.length === 0) {
-    return [
-      { role: 'system', content: system },
-      { role: 'user', content: textContent },
-    ];
-  }
-
-  const parts: ChatContentPart[] = [
-    { type: 'text', text: textContent },
-    ...images.map((img): ChatContentPart => ({ type: 'image_url', image_url: { url: img.dataUrl! } })),
-  ];
   return [
     { role: 'system', content: system },
-    { role: 'user', content: parts },
+    { role: 'user', content: buildMultimodalUserContent(textContent, attachments) },
   ];
 }
 
-function mergeAttachmentNotes(
+export function mergeAttachmentNotes(
   parsed: ParsedAttachment[],
   fromModel: Array<{ name: string; summary: string }>,
 ): AttachmentNote[] {
   const byName = new Map(fromModel.map((item) => [item.name.toLowerCase(), item.summary]));
   return parsed.map((item) => {
     const modelSummary = byName.get(item.name.toLowerCase());
+    const compactText = (item.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 320);
     const fallback =
       item.kind === 'image'
         ? 'Приложено изображение (описание моделью не получено).'
-        : (item.text ?? '').slice(0, 320);
+        : compactText || (item.kind === 'table' ? '(таблица пуста)' : '(пустой документ)');
     return {
       name: item.name,
       kind: item.kind,
       summary: modelSummary || fallback,
+      ...(item.text !== undefined ? { text: item.text } : {}),
+      ...(item.dataUrl !== undefined ? { dataUrl: item.dataUrl } : {}),
+      ...(item.tableMeta !== undefined ? { tableMeta: item.tableMeta } : {}),
     };
   });
 }
@@ -390,8 +440,10 @@ export async function runSecretary(args: {
     const extraImages = extra.parsed.filter((a) => a.kind === 'image');
     const extraSummaries = await summarizeReplyImages(llm, draft.objective, extraImages, budget);
     const mergedExtra = mergeAttachmentNotes(extra.parsed, extraSummaries);
-    allAttachmentNotes.push(...mergedExtra);
     for (const att of mergedExtra) {
+      const existingIdx = allAttachmentNotes.findIndex((item) => item.name === att.name);
+      if (existingIdx >= 0) allAttachmentNotes[existingIdx] = att;
+      else allAttachmentNotes.push(att);
       knownFacts.push(`Дополнительное вложение «${att.name}»: ${att.summary}`);
     }
   }

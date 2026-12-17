@@ -332,7 +332,12 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
   async function execute(run: RunRecord, signalTimeoutMs: number): Promise<void> {
     const runDir = store.runDir(run.id);
     const controller = new AbortController();
-    let remainingMs = signalTimeoutMs;
+    const idleWindowMs = signalTimeoutMs;
+    const maxTotalMs = opts.maxTotalTimeoutSec
+      ? opts.maxTotalTimeoutSec * 1000
+      : Math.max(idleWindowMs * 4, 14_400_000);
+    let remainingMs = Math.min(idleWindowMs, maxTotalMs);
+    let activeElapsedMs = 0;
     let sliceStartedAt = Date.now();
     let timer: ReturnType<typeof setTimeout> | null = null;
     let roundIndex = 0;
@@ -341,13 +346,23 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
-        remainingMs = Math.max(500, remainingMs - (Date.now() - sliceStartedAt));
+        const delta = Math.max(0, Date.now() - sliceStartedAt);
+        activeElapsedMs += delta;
+        remainingMs = Math.max(50, Math.min(Math.max(500, remainingMs - delta), maxTotalMs - activeElapsedMs));
       }
     };
     const startTimer = () => {
       if (timer !== null) clearTimeout(timer);
       sliceStartedAt = Date.now();
       timer = setTimeout(() => controller.abort(), remainingMs);
+    };
+    const heartbeat = () => {
+      if (timer === null || controller.signal.aborted) return;
+      activeElapsedMs += Math.max(0, Date.now() - sliceStartedAt);
+      if (activeElapsedMs < maxTotalMs) {
+        remainingMs = Math.max(50, Math.min(idleWindowMs, maxTotalMs - activeElapsedMs));
+        startTimer();
+      }
     };
 
     startTimer();
@@ -360,6 +375,7 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
       user: run.user ?? { id: 'anonymous', name: 'Аноним' },
       signal: controller.signal,
       hooks: {
+        heartbeat,
         progress: (percent, text) => store.update(run.id, { progress: { percent, text } }),
         log: (text) => store.appendLog(run.id, text),
         askQuestions: async (questions, askOpts) => {
@@ -540,6 +556,7 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
   function authorizeChannel(req: http.IncomingMessage, url: URL, method: string): void {
     if (req.headers['x-office-channel'] === undefined) return;
     const { pathname } = url;
+    if (pathname.startsWith('/internal/')) throw new HttpError(403, 'Служебный маршрут недоступен извне');
     if (method === 'GET' && (pathname === '/health' || pathname === '/ui' || pathname.startsWith('/ui/'))) return;
     if (req.headers['x-office-channel'] !== 'telegram') throw new HttpError(403, 'Неизвестный канал');
     const header = req.headers['x-telegram-init-data'];
@@ -556,6 +573,14 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
     authorizeChannel(req, url, method);
 
     if (method === 'GET' && pathname === '/health') return sendJson(res, 200, { ok: true });
+    if (method === 'POST' && pathname === '/internal/drain') {
+      await stopTelegram();
+      return sendJson(res, 200, { ok: true, telegramPolling: false });
+    }
+    if (method === 'POST' && pathname === '/internal/activate') {
+      startTelegram();
+      return sendJson(res, 200, { ok: true, telegramPolling: channel !== null });
+    }
     if (method === 'GET' && pathname === '/manifest') return sendJson(res, 200, manifest);
     if (pathname === '/runs' && method === 'POST') return createRun(req, res);
     if (pathname === '/runs' && method === 'GET') {
@@ -600,15 +625,11 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
   });
 
   const port = opts.port ?? Number(process.env.PORT ?? 8080);
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, opts.host ?? '0.0.0.0', () => resolve());
-  });
-  const address = server.address();
-  const actualPort = typeof address === 'object' && address ? address.port : port;
-
+  let actualPort = port;
   let channel: TelegramChannel | null = null;
-  if (telegram.pollingEnabled && telegram.token) {
+
+  function startTelegram(): void {
+    if (!telegram.pollingEnabled || !telegram.token || channel) return;
     channel = new TelegramChannel({
       token: telegram.token,
       allowList: telegram.allowList,
@@ -622,12 +643,28 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
     if (telegram.allowList.empty) console.warn('[telegram] TELEGRAM_ALLOWED_USERS пуст — бот никого не пустит');
   }
 
+  async function stopTelegram(): Promise<void> {
+    const prev = channel;
+    if (!prev) return;
+    channel = null;
+    await prev.stop();
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, opts.host ?? '0.0.0.0', () => resolve());
+  });
+  const address = server.address();
+  actualPort = typeof address === 'object' && address ? address.port : port;
+
+  startTelegram();
+
   return {
     port: actualPort,
     url: `http://127.0.0.1:${actualPort}`,
     manifest,
     close: async () => {
-      await channel?.stop();
+      await stopTelegram();
       await new Promise<void>((resolve) => {
         for (const [, waiter] of waiters) {
           waiter.reject(new ServerClosingError());

@@ -7,7 +7,7 @@ export class LlmUnavailableError extends Error {
   }
 }
 
-const REQUEST_TIMEOUT_MS = 120_000;
+const REQUEST_TIMEOUT_MS = 240_000;
 
 /** Клиент LLM-шлюза офиса: OpenAI-совместимый /v1/chat/completions с токеном агента. */
 export function createLlm(env: NodeJS.ProcessEnv = process.env): AgentLlm {

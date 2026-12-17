@@ -85,13 +85,25 @@ function failureReason(err: unknown, signal: AbortSignal): string {
 export async function chatJson(llm: AgentLlm, messages: ChatMessage[], opts: JsonCallOptions): Promise<JsonResult> {
   if (!llm.available) return { ok: false, reason: 'языковая модель недоступна' };
   const { retries = 0, ...chatOpts } = opts;
+  let dropTemperature = false;
   for (let attempt = 0; ; attempt += 1) {
     try {
-      const text = await llm.chat(messages, { ...chatOpts, json: true });
+      const reqOpts = dropTemperature ? { model: chatOpts.model, maxTokens: chatOpts.maxTokens, signal: chatOpts.signal } : chatOpts;
+      const text = await llm.chat(messages, { ...reqOpts, json: true });
       const parsed = extractJson(text);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, reason: 'ответ модели не удалось разобрать' };
       return { ok: true, value: parsed as Record<string, unknown> };
     } catch (err) {
+      const msg = String((err as Error | null)?.message ?? '');
+      if (
+        !dropTemperature &&
+        !opts.signal.aborted &&
+        (msg.includes('unsupported_parameter_combination') || msg.includes('Compatible model providers are temporarily unavailable'))
+      ) {
+        dropTemperature = true;
+        attempt -= 1;
+        continue;
+      }
       const reason = failureReason(err, opts.signal);
       if (attempt >= retries || opts.signal.aborted) return { ok: false, reason };
       await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));

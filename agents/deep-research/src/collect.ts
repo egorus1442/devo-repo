@@ -30,6 +30,8 @@ export interface RoundOptions {
   stopAt: number;
   /** Диапазон прогресса раунда, %. */
   progress: [number, number];
+  /** Опциональный сигнал конкретного вызова модуля (объединяется с общим сигналом коллектора). */
+  signal?: AbortSignal;
 }
 
 export interface CollectOutcome {
@@ -60,10 +62,12 @@ export function createCollector(args: {
   pagesPerQuestion: number;
   progress: (percent: number, text: string) => void;
   log: (text: string) => void;
+  /** Общий реестр источников Доски расследования (если передан — переиспользуется между вызовами). */
+  registry?: SourceRegistry;
 }) {
   const { plan, deps, signal, budget, pagesPerQuestion, progress, log } = args;
   const entries: QueryLogEntry[] = [];
-  const registry = new SourceRegistry(MAX_SOURCES);
+  const registry = args.registry ?? new SourceRegistry(MAX_SOURCES);
   const facts: Fact[] = [];
   const pending = new Map<number, Source[]>();
   const done = new Set<number>();
@@ -165,9 +169,10 @@ export function createCollector(args: {
     const order = shuffleDifferent(opts.indexes, deps.rng);
     const serviceOf = assignProviders(order.length, deps.providers.length);
     const [from, to] = opts.progress;
+    const roundSignal = opts.signal ? AbortSignal.any([signal, opts.signal]) : signal;
 
     for (let pos = 0; pos < order.length; pos += 1) {
-      if (signal.aborted || budget.elapsed() >= opts.stopAt) {
+      if (roundSignal.aborted || budget.elapsed() >= opts.stopAt) {
         const rest = order.slice(pos);
         skippedByTime += rest.length;
         for (const idx of rest) entries[idx]!.note = 'не отправлен: не хватило времени';
@@ -237,17 +242,18 @@ export function createCollector(args: {
 
       if (pos < order.length - 1) {
         const avg = responseTimes.reduce((a, b) => a + b, 0) / responseTimes.length || AVG_RESPONSE_DEFAULT_MS;
-        await deps.sleep(computePause(deps.rng, order.length - 1 - pos, opts.stopAt - budget.elapsed(), avg), signal);
+        await deps.sleep(computePause(deps.rng, order.length - 1 - pos, opts.stopAt - budget.elapsed(), avg), roundSignal);
       }
     }
   }
 
   /** Ждёт чтение и извлечение не дольше отметки `deadline`; по незавершённым вопросам берутся сниппеты. */
-  async function settle(deadline: number): Promise<void> {
+  async function settle(deadline: number, callSignal?: AbortSignal): Promise<void> {
+    const activeSignal = callSignal ? AbortSignal.any([signal, callSignal]) : signal;
     const wait = new AbortController();
     await Promise.race([
       Promise.allSettled(jobs),
-      deps.sleep(Math.max(0, deadline - budget.elapsed()), AbortSignal.any([signal, wait.signal])),
+      deps.sleep(Math.max(0, deadline - budget.elapsed()), AbortSignal.any([activeSignal, wait.signal])),
     ]);
     wait.abort();
     for (const [idx, found] of pending) {

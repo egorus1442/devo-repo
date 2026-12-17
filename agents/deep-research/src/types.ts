@@ -15,11 +15,24 @@ export type Reliability = 'высокая' | 'средняя' | 'низкая';
 /** Режим работы агента: обзорный реферат или аналитическое расследование с версиями. */
 export type ResearchMode = 'overview' | 'investigation';
 
-/** Выжимка по одному приложенному файлу или снимку. */
+/** Метаданные приложенной таблицы (Excel/CSV/TSV) для промпта и модуля расчётов. */
+export interface AttachmentTableMeta {
+  columns: string[];
+  totalRows: number;
+  sampleRows: number;
+}
+
+/** Вложение пользователя (документ, таблица или снимок) с выжимкой Секретаря и полными данными для Главного агента. */
 export interface AttachmentNote {
   name: string;
   kind: 'document' | 'table' | 'image';
   summary: string;
+  /** Полный/расширенный текст документа (до 24 000 символов) или развёрнутое превью таблицы (до 60 строк и 16 000 символов). */
+  text?: string;
+  /** Оригинальный data:image/...;base64,... снимка для прямой мультимодальной передачи в LLM. */
+  dataUrl?: string;
+  /** Схема колонок и размер таблицы (полная таблица доступна по имени файла через ctx.files.readTable(name)). */
+  tableMeta?: AttachmentTableMeta;
 }
 
 /** Ответ пользователя на уточняющий вопрос Секретаря. */
@@ -50,13 +63,20 @@ export interface TaskSpec {
   notes: string[];
 }
 
-/** Проверяемая версия (гипотеза), выдвинутая Главным агентом до поиска. */
+/** Статус проверки гипотезы на Доске расследования. */
+export type HypothesisStatus = 'testing' | 'supported' | 'plausible' | 'refuted';
+
+/** Проверяемая версия (гипотеза), выдвинутая Главным агентом. */
 export interface Hypothesis {
   id: string;
   title: string;
   thesis: string;
   /** Какие признаки, параметры или документы подтвердят либо опровергнут версию. */
   verifyWhat: string[];
+  /** Текущий статус проверки версии по собранным уликам. */
+  status?: HypothesisStatus;
+  /** Краткое обоснование статуса или вердикта по уликам Доски. */
+  verdictNote?: string;
 }
 
 /** Один мелкий поисковый вопрос плана. */
@@ -73,6 +93,8 @@ export interface PlanQuestion {
   exact?: boolean;
   /** Номер раунда поиска: 1 — исходный план, 2 — добор по пробелам. */
   round?: 1 | 2;
+  /** `falsify` — запрос ищет, почему версия неверна (критика, ограничения, опровержения). */
+  intent?: 'falsify';
 }
 
 export type Recency = 'week' | 'month' | 'year';

@@ -1,8 +1,10 @@
 import type { AgentLlm } from '@office/agent-sdk';
+import { buildMultimodalUserContent, formatAttachmentsForPrompt } from './attachments';
 import { type Budget, SYNTH_MAX_MS, SYNTH_RESERVE_MS } from './budget';
 import { spreadFacts } from './extract';
 import { languageName, type RunSettings } from './input';
 import { fallbackBody, hasSubstance, sanitizeReport } from './report/compose';
+import type { EvidenceItem } from './tools/types';
 import type { Fact, ResearchPlan, Source, TaskSpec } from './types';
 
 /** Текст отчёта до сборки: заголовок, тело в Markdown и на чём оно основано. */
@@ -36,15 +38,22 @@ const CHART_EXAMPLE =
 const FLOW_EXAMPLE =
   '```flow\n{"title":"…","direction":"TB","nodes":[{"id":"in","label":"Приём задачи"},{"id":"orc","label":"Оркестратор"}],"edges":[{"from":"in","to":"orc","label":"ТЗ"}]}\n```';
 
+function getNonSearchEvidence(evidence?: EvidenceItem[]): EvidenceItem[] {
+  return (evidence ?? []).filter(
+    (e) => (e.kind !== 'search' || /^[CE]\d+/i.test(e.id)) && (Boolean(e.summary.trim()) || Boolean(e.data)),
+  );
+}
+
 export function buildPrompt(args: {
   settings: RunSettings;
   plan: ResearchPlan;
   sources: Source[];
   facts: Fact[];
+  evidence?: EvidenceItem[];
   spec?: TaskSpec;
   maxFacts?: number;
 }): { system: string; user: string; basis: number[] } {
-  const { settings, plan, sources, facts, spec, maxFacts = MAX_FACTS_IN_PROMPT } = args;
+  const { settings, plan, sources, facts, evidence, spec, maxFacts = MAX_FACTS_IN_PROMPT } = args;
   const hypotheses = plan.hypotheses ?? [];
 
   const system = [
@@ -73,7 +82,7 @@ export function buildPrompt(args: {
     '- Если допущение существенно влияет на ответ — упомяни его одной фразой там, где это важно.',
     '',
     'Ссылки:',
-    '- Никаких сносок и номеров: нельзя писать [1], [2, 3], [S5], ^1.',
+    '- Никаких сносок и номеров: нельзя писать [1], [2, 3], [S5], [C1], [E1], ^1.',
     '- Ссылку ставь только там, где читателю реально стоит проверить: конкретная цифра, цитата, официальный документ, спорное утверждение. Формат: `[понятное название](url)` — url строго из списка источников, без изменений.',
     '- Не больше одной ссылки на абзац и примерно 4–12 ссылок на весь отчёт. Большинство абзацев — без ссылок.',
     '',
@@ -88,7 +97,8 @@ export function buildPrompt(args: {
   ].join('\n');
 
   const usedFacts = spreadFacts(facts, maxFacts);
-  const basis = [...new Set(usedFacts.flatMap((f) => f.sources))];
+  const nonSearchEvidence = getNonSearchEvidence(evidence);
+  const basis = [...new Set([...usedFacts.flatMap((f) => f.sources), ...nonSearchEvidence.flatMap((e) => e.sourceIds ?? [])])];
   const usedIds = new Set(basis);
   const sourceLines = sources
     .filter((s) => usedIds.has(s.id))
@@ -97,19 +107,39 @@ export function buildPrompt(args: {
     const tag = plan.questions[f.question]?.hypothesisId;
     return `- (${f.sources.map((id) => `S${id}`).join(', ')})${tag ? ` [${tag}]` : ''} ${f.text.slice(0, MAX_FACT_CHARS)}`;
   });
+  const evidenceLines = nonSearchEvidence.map((e) => {
+    const dataPart = e.data && Object.keys(e.data).length > 0 ? ` · данные: ${JSON.stringify(e.data).slice(0, 1200)}` : '';
+    return `- [${e.id}] ${e.title}: ${e.summary}${dataPart}`;
+  });
+
+  const attachmentsBlock =
+    spec && spec.attachments.length > 0
+      ? formatAttachmentsForPrompt(
+          spec.attachments,
+          maxFacts < MAX_FACTS_IN_PROMPT ? { maxDocCharsPerFile: 8_000 } : undefined,
+        )
+      : '';
 
   const user = [
     `Запрос человека: ${spec?.originalTopic || settings.topic}`,
     spec && spec.objective && spec.objective !== spec.originalTopic ? `Уточнённая цель: ${spec.objective}` : '',
     spec?.mode === 'investigation' ? 'Режим: расследование с версиями.' : '',
     ...(spec && spec.knownFacts.length > 0 ? ['Известно со слов человека и из вложений:', ...spec.knownFacts.slice(0, 12).map((f) => `- ${f}`)] : []),
-    ...(spec && spec.attachments.length > 0 ? ['Вложения:', ...spec.attachments.map((a) => `- ${a.name}: ${a.summary}`)] : []),
+    ...(attachmentsBlock ? ['Материалы вложений пользователя:', attachmentsBlock] : []),
     plan.assumptions.length > 0 ? `Допущения: ${plan.assumptions.join(' ')}` : '',
     ...(hypotheses.length > 0
-      ? ['Версии, которые нужно разобрать (все):', ...hypotheses.map((h) => `- [${h.id}] ${h.title}: ${h.thesis}`)]
+      ? [
+          'Версии, которые нужно разобрать (все):',
+          ...hypotheses.map((h) => {
+            const st = h.status ? ` (статус: ${h.status})` : '';
+            const vd = h.verdictNote ? ` — вывод проверки: ${h.verdictNote}` : '';
+            return `- [${h.id}]${st} ${h.title}: ${h.thesis}${vd}`;
+          }),
+        ]
       : []),
     plan.sections.length > 0 ? `Возможные темы разделов (можно менять): ${plan.sections.join('; ')}` : '',
     `Языки найденных материалов: ${plan.languages.map(languageName).join(', ')}`,
+    ...(evidenceLines.length > 0 ? ['', 'Улики расчётов и среды:', ...evidenceLines] : []),
     '',
     'Источники (номер — название — url):',
     ...sourceLines,
@@ -132,15 +162,19 @@ export function fallbackReport(args: {
   plan: ResearchPlan;
   sources: Source[];
   facts: Fact[];
+  evidence?: EvidenceItem[];
   spec?: TaskSpec;
   searchRan: boolean;
 }): WrittenReport {
-  const reason = !args.searchRan ? 'no-search' : args.facts.length === 0 ? 'no-results' : 'no-model';
+  const nonSearch = getNonSearchEvidence(args.evidence);
+  const hasData = args.facts.length > 0 || nonSearch.length > 0;
+  const reason = !args.searchRan && !hasData ? 'no-search' : !hasData ? 'no-results' : 'no-model';
   const { body, basis } = fallbackBody({
     sources: args.sources,
     facts: args.facts,
     hypotheses: args.plan.hypotheses ?? [],
     assumptions: args.plan.assumptions,
+    evidence: args.evidence,
     reason,
   });
   const clean = sanitizeReport(`# ${fallbackTitle(args.settings, args.spec)}\n\n${body}`, args.sources, fallbackTitle(args.settings, args.spec));
@@ -148,16 +182,26 @@ export function fallbackReport(args: {
 }
 
 async function attempt(
-  args: { llm: AgentLlm; settings: RunSettings; plan: ResearchPlan; sources: Source[]; facts: Fact[]; spec?: TaskSpec; budget: Budget },
+  args: {
+    llm: AgentLlm;
+    settings: RunSettings;
+    plan: ResearchPlan;
+    sources: Source[];
+    facts: Fact[];
+    evidence?: EvidenceItem[];
+    spec?: TaskSpec;
+    budget: Budget;
+  },
   opts: { maxFacts: number; maxTokens: number; limit: number },
 ): Promise<{ report?: WrittenReport; failure?: string }> {
   const { system, user, basis } = buildPrompt({ ...args, maxFacts: opts.maxFacts });
+  const userContent = buildMultimodalUserContent(user, args.spec?.attachments);
   let text: string;
   try {
     text = await args.llm.chat(
       [
         { role: 'system', content: system },
-        { role: 'user', content: user },
+        { role: 'user', content: userContent },
       ],
       { model: 'smart', temperature: 0.3, maxTokens: opts.maxTokens, signal: args.budget.signalFor(opts.limit) },
     );
@@ -180,13 +224,15 @@ export async function writeReport(args: {
   plan: ResearchPlan;
   sources: Source[];
   facts: Fact[];
+  evidence?: EvidenceItem[];
   spec?: TaskSpec;
   budget: Budget;
   searchRan: boolean;
 }): Promise<{ report: WrittenReport; failure?: string }> {
-  const { llm, facts, budget } = args;
+  const { llm, facts, evidence, budget } = args;
+  const nonSearchEvidence = getNonSearchEvidence(evidence);
   const fallback = () => fallbackReport(args);
-  if (facts.length === 0) return { report: fallback() };
+  if (facts.length === 0 && nonSearchEvidence.length === 0) return { report: fallback() };
   if (!llm.available) return { report: fallback(), failure: 'языковая модель недоступна' };
 
   const limit = Math.min(SYNTH_MAX_MS, budget.remaining() - SYNTH_RESERVE_MS);

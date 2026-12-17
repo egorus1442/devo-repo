@@ -116,7 +116,16 @@ export const PLAN_QUESTIONS: Array<[string, string, string]> = [
   ['Radar Erkennung kleine Flugobjekte', 'de', 'web'],
 ];
 
-export type LlmCallKind = 'secretary' | 'orchestrator' | 'plan' | 'extract' | 'followup' | 'synth';
+export type LlmCallKind =
+  | 'secretary'
+  | 'supervisor'
+  | 'orchestrator'
+  | 'plan'
+  | 'extract'
+  | 'followup'
+  | 'calc'
+  | 'reflection'
+  | 'synth';
 
 /** Вопросы добора фейковой модели: первый повторяет план, второй раскрывает тему — оба должны быть отклонены. */
 export const FOLLOWUP_QUESTIONS = [
@@ -136,6 +145,8 @@ export interface FakeLlmOptions {
   /** Нужно ли Секретарю задать вопросы в режиме investigation. */
   askQuestions?: boolean;
   calls?: Array<{ kind: string; model?: string; text: string; contentParts?: ChatContentPart[] }>;
+  /** Ответ модуля Рефлексии по номеру прохода (1, 2, …); по умолчанию — STOP без follow-up. */
+  reflection?: (pass: number, user: string) => Record<string, unknown>;
 }
 
 function contentToText(content: string | ChatContentPart[] | undefined): string {
@@ -147,10 +158,13 @@ function contentToText(content: string | ChatContentPart[] | undefined): string 
 function kindOf(messages: ChatMessage[]): LlmCallKind {
   const system = contentToText(messages[0]?.content);
   if (system.startsWith('Ты — Секретарь')) return 'secretary';
+  if (system.includes('Главный агент-диспетчер')) return 'supervisor';
   if (system.startsWith('Ты — Главный исследователь')) return 'orchestrator';
   if (system.startsWith('Ты — планировщик')) return 'plan';
   if (system.startsWith('Ты извлекаешь')) return 'extract';
   if (system.startsWith('Ты — ведущий аналитик')) return 'followup';
+  if (system.includes('инженер-вычислитель модуля точных расчётов')) return 'calc';
+  if (system.startsWith('Ты — модуль Рефлексии')) return 'reflection';
   return 'synth';
 }
 
@@ -220,6 +234,7 @@ export function synthMarkdown(user: string): string {
 
 /** Фейковая модель, отвечающая по виду запроса (Секретарь / Главный исследователь / план / извлечение / сведение). */
 export function fakeLlm(options: FakeLlmOptions = {}): AgentLlm {
+  let reflectionPass = 0;
   const llm: AgentLlm = {
     available: options.available ?? true,
     async chat(messages: ChatMessage[], opts?: ChatOptions) {
@@ -271,6 +286,30 @@ export function fakeLlm(options: FakeLlmOptions = {}): AgentLlm {
                 ]
               : [],
           assumptions: isInvestigation ? ['При отсутствии маркировок рассматриваются как военные, так и промышленные серии разъёмов.'] : [],
+        });
+      }
+
+      if (kind === 'supervisor') {
+        if (user.includes('История вызовов модулей: пока нет') && user.includes('deep_search')) {
+          return JSON.stringify({
+            action: 'call_tools',
+            calls: [{ tool: 'deep_search', reason: 'первичный поиск', args: { mode: 'broad' } }],
+          });
+        }
+        return JSON.stringify({ action: 'write_report' });
+      }
+
+      if (kind === 'reflection') {
+        reflectionPass += 1;
+        return JSON.stringify(
+          options.reflection?.(reflectionPass, user) ?? { verdicts: [], decision: 'STOP', reason: 'Данных достаточно', followUps: [], pivotHypotheses: [] },
+        );
+      }
+
+      if (kind === 'calc') {
+        return JSON.stringify({
+          title: 'Тестовый расчёт',
+          code: "RESULT = {'range_km': round(float(INPUT.get('parameters', {}).get('v', 100)) * 1.5, 2)}",
         });
       }
 

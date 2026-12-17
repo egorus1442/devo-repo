@@ -1,10 +1,10 @@
 /**
  * Бюджет времени активной работы запуска.
- * Сервер SDK ограничивает активное время прогона `limits.runTimeoutSec` (900 с = 15 мин)
+ * Сервер SDK ограничивает активное время прогона `limits.runTimeoutSec` (7200 с = 2 часа)
  * и ставит таймер на паузу во время ожидания ответов человека (`needs_input`).
- * Оставляем запас 60 с на сборку и запись PDF.
+ * Оставляем запас 120 с на сборку и запись PDF.
  */
-export const RUN_BUDGET_MS = 840_000;
+export const RUN_BUDGET_MS = 7_080_000;
 export const SECRETARY_LIMIT_MS = 60_000;
 export const PLAN_LIMIT_MS = 75_000;
 /** После этой отметки вопросы первого раунда не отправляются: остаётся время на добор по пробелам. */
@@ -21,7 +21,7 @@ export const READ_CALL_LIMIT_MS = 25_000;
 export const EXTRACT_DEADLINE_MS = 630_000;
 /** Запас на рендер файлов после сведения. */
 export const SYNTH_RESERVE_MS = 20_000;
-export const SYNTH_MAX_MS = 180_000;
+export const SYNTH_MAX_MS = 300_000;
 export const EXTRACT_CALL_LIMIT_MS = 25_000;
 
 export interface Budget {
@@ -37,7 +37,7 @@ export interface Budget {
   signalFor(ms: number): AbortSignal;
 }
 
-export function createBudget(now: () => number, runSignal: AbortSignal): Budget {
+export function createBudget(now: () => number, runSignal: AbortSignal, budgetMs: number = RUN_BUDGET_MS): Budget {
   const start = now();
   let pausedMs = 0;
   let pausedAt: number | null = null;
@@ -47,7 +47,7 @@ export function createBudget(now: () => number, runSignal: AbortSignal): Budget 
     const activePause = pausedAt !== null ? Math.max(0, current - pausedAt) : 0;
     return Math.max(0, current - start - pausedMs - activePause);
   };
-  const remaining = () => RUN_BUDGET_MS - elapsed();
+  const remaining = () => budgetMs - elapsed();
 
   return {
     elapsed,

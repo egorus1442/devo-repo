@@ -105,6 +105,13 @@ export function createPrivacyChecker(topic: string, concepts: Concept[]): Privac
   };
 }
 
+/**
+ * Быстрая проверка нейтральности одиночного поискового запроса относительно исходной темы и концептов.
+ */
+export function isNeutralEnough(query: string, originalTopic: string, concepts: Concept[] = []): QueryCheck {
+  return createPrivacyChecker(originalTopic, concepts).check(query);
+}
+
 /** Фишер–Йейтс на копии массива; rng возвращает число в [0, 1). */
 export function shuffle<T>(items: readonly T[], rng: () => number): T[] {
   const out = [...items];

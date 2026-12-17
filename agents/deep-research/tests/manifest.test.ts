@@ -27,7 +27,7 @@ describe('манифест агента', () => {
     expect(JSON.stringify(manifest)).not.toMatch(/Журнал|Что не удалось найти|Serper|docx/i);
   });
 
-  it('объявляет файлы отчёта (PDF и Markdown), ключи Tavily и таймаут 900 секунд', () => {
+  it('объявляет файлы отчёта (PDF и Markdown), ключи Tavily и таймаут 7200 секунд', () => {
     expect(manifest.output.properties.reportPdf.format).toBe('file');
     expect(manifest.output.properties.reportMd.format).toBe('file');
     expect(manifest.output.properties.markdown.type).toBe('string');
@@ -37,6 +37,6 @@ describe('манифест агента', () => {
       'TELEGRAM_BOT_TOKEN',
       'TELEGRAM_ALLOWED_USERS',
     ]);
-    expect(manifest.limits.runTimeoutSec).toBe(900);
+    expect(manifest.limits.runTimeoutSec).toBe(7200);
   });
 });

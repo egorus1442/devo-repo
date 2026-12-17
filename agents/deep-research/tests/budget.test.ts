@@ -11,9 +11,9 @@ describe('createBudget', () => {
     expect(budget.remaining()).toBe(RUN_BUDGET_MS - 100_000);
   });
 
-  it('бюджет запуска соответствует лимиту 900 с с запасом на сборку PDF/DOCX', () => {
-    expect(RUN_BUDGET_MS).toBeLessThanOrEqual(855_000);
-    expect(RUN_BUDGET_MS).toBeGreaterThanOrEqual(600_000);
+  it('бюджет запуска соответствует лимиту 7200 с с запасом на сборку PDF/DOCX', () => {
+    expect(RUN_BUDGET_MS).toBeLessThanOrEqual(7_140_000);
+    expect(RUN_BUDGET_MS).toBeGreaterThanOrEqual(6_900_000);
   });
 
   it('пауза на ожидание ответа пользователя (needs_input) не расходует активный бюджет', () => {

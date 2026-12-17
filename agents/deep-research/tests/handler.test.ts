@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { RUN_BUDGET_MS } from '../src/budget';
 import { handler } from '../src/handler';
 import { runResearch } from '../src/research';
 import { DRONES_TOPIC, fakeLlm, fakeProvider, makeDeps, outputFiles, PLAN_QUESTIONS, testContext, type ProviderCall } from './helpers';
@@ -209,8 +210,8 @@ describe('runResearch: время и сбои', () => {
     const llm = fakeLlm({ failOn: ['synth'], calls: llmCalls as never });
     const chat = llm.chat.bind(llm);
     llm.chat = async (messages, opts) => {
-      // сведение «длится» 825 с из 840: после резерва на рендер остаётся меньше 30 с
-      if (String(messages[0]?.content).startsWith('Ты — аналитик')) clock.t += 825_000;
+      // сведение «длится» почти весь бюджет: после резерва на рендер остаётся меньше 30 с
+      if (String(messages[0]?.content).startsWith('Ты — аналитик')) clock.t += RUN_BUDGET_MS - 15_000;
       return chat(messages, opts);
     };
     await runResearch({ topic: DRONES_TOPIC }, ctx, makeDeps({ providers: [fakeProvider('Сервис 1 · Tavily', [])], llm, now: () => clock.t }));

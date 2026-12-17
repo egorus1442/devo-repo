@@ -1,19 +1,7 @@
 import type { AgentContext, AgentLlm } from '@office/agent-sdk';
-import {
-  type Budget,
-  createBudget,
-  EXTRACT_DEADLINE_MS,
-  FOLLOWUP_START_MS,
-  formatDuration,
-  ROUND1_SETTLE_MS,
-  ROUND1_STOP_MS,
-  SEARCH_STOP_MS,
-} from './budget';
-import { type CollectOutcome, createCollector } from './collect';
-import { planFollowUp } from './followup';
-import { type Detail, languageName, normalizeInput, type RunSettings } from './input';
-import { buildOrchestratedPlan } from './orchestrator';
-import { finalizePlan } from './plan';
+import { createBudget, formatDuration } from './budget';
+import { runInvestigationGraph, stateToPlan } from './graph';
+import { languageName, normalizeInput } from './input';
 import { createRedactor } from './redact';
 import { appendixSources, assembleReport, type ReportDoc } from './report/compose';
 import { renderPdf } from './report/pdf';
@@ -98,34 +86,25 @@ export async function runResearch(
     }${spec.clarifications.length > 0 ? `, уточнений: ${spec.clarifications.length}` : ''}`,
   );
 
-  // Шаг 3: Главный агент (выдвижение версий и обезличенных поисковых подзадач).
+  // Шаг 3–4: Цикл Главного агента и модулей-помощников вокруг общей Доски расследования.
   progress(
     10,
     spec.mode === 'investigation'
-      ? 'Выдвигаю проверяемые версии и готовлю обезличенный поиск'
-      : 'Разбиваю тему на мелкие нейтральные вопросы',
+      ? 'Выдвигаю проверяемые версии и запускаю цикл расследования'
+      : 'Планирую и собираю материалы по теме',
   );
-  let plan: ResearchPlan;
-  try {
-    plan = await buildOrchestratedPlan({ llm: deps.llm, spec, settings, budget });
-  } catch {
-    plan = finalizePlan(null, settings, 'сбой при составлении плана');
-  }
-  details.push(...plan.notes);
-  log(`Планирование: ${formatDuration(budget.elapsed())}`);
+  const state = await runInvestigationGraph({ spec, settings, ctx, deps, budget, progress, log });
+  const plan = stateToPlan(state, settings);
+  details.push(...state.details);
+  notices.push(...state.notices);
+
   const hypInfo = plan.hypotheses && plan.hypotheses.length > 0 ? `, ${versionsWord(plan.hypotheses.length)}` : '';
-  log(`План: ${questionsWord(plan.questions.length)}${hypInfo}, языки: ${plan.languages.join(', ')}`);
-  progress(
-    15,
-    `План готов: ${questionsWord(plan.questions.length)}${hypInfo}, языки: ${plan.languages.map(languageName).join(', ')}`,
+  log(
+    `Цикл расследования завершён к ${formatDuration(budget.elapsed())}: вызовов модулей ${state.toolHistory.length}, ${questionsWord(plan.questions.length)}${hypInfo}, прочитано страниц: ${state.pagesRead}`,
   );
 
-  // Шаг 4: Модуль №1 (Глубокий обезличенный поиск): раунд по плану, чтение страниц, добор по пробелам.
-  const outcome = await collectPhase({ plan, settings, spec, ctx, deps, budget, progress, log });
-  details.push(...outcome.details);
-  log(`Поиск и извлечение завершены к ${formatDuration(budget.elapsed())}, прочитано страниц: ${outcome.pagesRead}`);
-  const sources = outcome.registry.all();
-  const sentEntries = outcome.entries.filter((e) => e.status !== 'skipped');
+  const sources = state.registry.all();
+  const sentEntries = state.entries.filter((e) => e.status !== 'skipped');
   const failedEntries = sentEntries.filter((e) => e.status === 'error');
   if (deps.providers.length === 0) notices.push('Поиск не выполнялся: поисковый сервис не подключён.');
   else if (failedEntries.length > 0 && failedEntries.length * 2 >= sentEntries.length) {
@@ -133,8 +112,8 @@ export async function runResearch(
     const why = reasons.length > 0 ? ` (${reasons.slice(0, 2).join('; ')})` : '';
     notices.push(`Поисковые сервисы не ответили: ${failedEntries.length} из ${sentEntries.length} вопросов без ответа${why}.`);
   }
-  if (outcome.skippedByTime > 0) {
-    notices.push(`Из-за лимита времени отправлено ${sentEntries.length} из ${outcome.entries.length} вопросов; отчёт собран по найденному.`);
+  if (state.skippedByTime > 0) {
+    notices.push(`Из-за лимита времени отправлено ${sentEntries.length} из ${state.entries.length} вопросов; отчёт собран по найденному.`);
   }
 
   // Шаг 5–6: Сведение по версиям / разделам и выпуск отчёта.
@@ -142,20 +121,41 @@ export async function runResearch(
   const searchRan = sentEntries.length > 0;
   let written: WrittenReport;
   try {
-    const result = await writeReport({ llm: deps.llm, settings, plan, sources, facts: outcome.facts, spec, budget, searchRan });
+    const result = await writeReport({
+      llm: deps.llm,
+      settings,
+      plan,
+      sources,
+      facts: state.facts,
+      evidence: state.evidence,
+      spec,
+      budget,
+      searchRan,
+    });
     written = result.report;
     if (result.failure) details.push(`Сведение выполнено упрощённо, без языковой модели: ${result.failure}.`);
   } catch {
     details.push('Сведение выполнено упрощённо: сбой при обращении к модели.');
-    written = fallbackReport({ settings, plan, sources, facts: outcome.facts, spec, searchRan });
+    written = fallbackReport({
+      settings,
+      plan,
+      sources,
+      facts: state.facts,
+      evidence: state.evidence,
+      spec,
+      searchRan,
+    });
   }
-  if (written.simplified && outcome.facts.length > 0) {
+  const hasCollectedData = state.facts.length > 0 || state.evidence.some((e) => e.kind !== 'search');
+  if (written.simplified && hasCollectedData) {
     notices.push('Сведение выполнено без языковой модели: факты сгруппированы по типам источников.');
   }
   log(`Сведение завершено к ${formatDuration(budget.elapsed())}`);
-  if (outcome.extractionFallbacks > 0) {
-    const why = outcome.extractionFailures.length > 0 ? ` (${outcome.extractionFailures.join('; ')})` : '';
-    details.push(`Факты взяты из сниппетов результатов без обработки моделью: по ${outcome.extractionFallbacks} из ${outcome.entries.length} вопросов${why}.`);
+  if (state.extractionFallbacks > 0) {
+    const why = state.extractionFailures.length > 0 ? ` (${state.extractionFailures.join('; ')})` : '';
+    details.push(
+      `Факты взяты из сниппетов результатов без обработки моделью: по ${state.extractionFallbacks} из ${state.entries.length} вопросов${why}.`,
+    );
   }
   if (sources.length === 0 && sentEntries.length > 0 && !notices.some((n) => n.startsWith('Поисковые сервисы не ответили'))) {
     notices.push('Поиск не вернул доступных источников.');
@@ -177,7 +177,7 @@ export async function runResearch(
   progress(95, 'Сохраняю PDF и Markdown');
   const files = await writeFiles(ctx, doc, new Date(deps.now()));
   log(
-    `Готово. Вопросов: ${plan.questions.length} · отправлено: ${sentEntries.length} · сервисов: ${deps.providers.length} · источников: найдено ${sources.length}, прочитано ${outcome.pagesRead}, в отчёте ${doc.sources.length} · время: ${formatDuration(budget.elapsed())}`,
+    `Готово. Вопросов: ${plan.questions.length} · отправлено: ${sentEntries.length} · сервисов: ${deps.providers.length} · источников: найдено ${sources.length}, прочитано ${state.pagesRead}, в отчёте ${doc.sources.length} · время: ${formatDuration(budget.elapsed())}`,
   );
   progress(100, 'Готово');
 
@@ -212,60 +212,4 @@ async function writeFiles(ctx: AgentContext, doc: ReportDoc, date: Date): Promis
     ctx.log(`PDF не сформирован: ${String((err as Error)?.message ?? err).slice(0, 200)}`);
   }
   return out;
-}
-
-/** Сколько лучших страниц читать по каждому вопросу при разной глубине отчёта. */
-const PAGES_PER_QUESTION: Record<Detail, number> = { brief: 2, standard: 3, max: 4 };
-
-/**
- * Сбор материалов в два раунда: поиск по плану с чтением страниц, затем добор по пробелам,
- * которые модель находит в собранных фактах. Вопросы добора дописываются в план, чтобы факты
- * и журнал ссылались на них так же, как на исходные.
- */
-async function collectPhase(args: {
-  plan: ResearchPlan;
-  settings: RunSettings;
-  spec: TaskSpec;
-  ctx: AgentContext;
-  deps: Deps;
-  budget: Budget;
-  progress: (percent: number, text: string) => void;
-  log: (text: string) => void;
-}): Promise<CollectOutcome> {
-  const { plan, settings, spec, ctx, deps, budget, progress, log } = args;
-  const collector = createCollector({
-    plan,
-    deps,
-    signal: ctx.signal,
-    budget,
-    pagesPerQuestion: PAGES_PER_QUESTION[settings.detail],
-    progress,
-    log,
-  });
-
-  await collector.round({ indexes: plan.questions.map((_, i) => i), stopAt: ROUND1_STOP_MS, progress: [20, 60] });
-  progress(60, 'Читаю найденные страницы и извлекаю факты');
-  await collector.settle(ROUND1_SETTLE_MS);
-
-  const followNotes: string[] = [];
-  if (collector.canSearch() && !ctx.signal.aborted && budget.elapsed() < FOLLOWUP_START_MS) {
-    progress(62, 'Ищу пробелы в собранном');
-    const follow = await planFollowUp({ llm: deps.llm, settings, spec, plan, facts: collector.facts(), budget });
-    followNotes.push(...follow.notes);
-    if (follow.questions.length > 0) {
-      const start = plan.questions.length;
-      plan.questions.push(...follow.questions);
-      log(`Добор по пробелам: ${questionsWord(follow.questions.length)}`);
-      await collector.round({
-        indexes: follow.questions.map((_, i) => start + i),
-        stopAt: SEARCH_STOP_MS,
-        progress: [64, 76],
-      });
-    }
-  }
-
-  progress(78, 'Извлекаю факты из найденного');
-  await collector.settle(EXTRACT_DEADLINE_MS);
-  const outcome = collector.outcome();
-  return { ...outcome, details: [...followNotes, ...outcome.details] };
 }

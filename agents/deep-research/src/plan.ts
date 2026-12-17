@@ -1,10 +1,20 @@
 import type { AgentLlm } from '@office/agent-sdk';
+import { buildMultimodalUserContent, formatAttachmentsForPrompt } from './attachments';
 import { PLAN_LIMIT_MS, type Budget } from './budget';
 import { guessLanguages, isKnownLanguage, languageName, type RunSettings } from './input';
 import { asString, asStringArray, chatJson } from './llmJson';
 import { createPrivacyChecker, significantWords, tokens, type PrivacyChecker } from './privacy';
 import { cleanDomain, detectLanguage, GROUP_ORDER, SOURCE_GROUPS } from './sources';
-import { type Concept, type ExtraSource, type GroupId, type PlanQuestion, RECENCIES, type Recency, type ResearchPlan } from './types';
+import {
+  type AttachmentNote,
+  type Concept,
+  type ExtraSource,
+  type GroupId,
+  type PlanQuestion,
+  RECENCIES,
+  type Recency,
+  type ResearchPlan,
+} from './types';
 
 /** Группы, которые должны встретиться в любом плане (для темы про технологии и оборону — всегда актуальны). */
 export const MANDATORY_GROUPS: GroupId[] = ['science', 'patents', 'procurement', 'thinktank', 'news'];
@@ -103,7 +113,11 @@ function groupsHelp(): string {
   return GROUP_ORDER.map((g) => `${g} — ${SOURCE_GROUPS[g].title}`).join('; ');
 }
 
-function buildPrompt(settings: RunSettings, extraContext?: string[]): { system: string; user: string } {
+function buildPrompt(
+  settings: RunSettings,
+  extraContext?: string[],
+  attachments?: readonly AttachmentNote[],
+): { system: string; user: string } {
   const languages =
     settings.explicitLanguages.length > 0
       ? `Языки поиска заданы сотрудником: ${settings.explicitLanguages.map((c) => `${c} (${languageName(c)})`).join(', ')}. Используй только их.`
@@ -131,7 +145,9 @@ function buildPrompt(settings: RunSettings, extraContext?: string[]): { system: 
     extraContext && extraContext.length > 0
       ? `\n\nКонтекст из приложенных материалов:\n${extraContext.map((line) => `- ${line}`).join('\n')}`
       : '';
-  return { system, user: `Тема исследования: ${settings.topic}${contextBlock}` };
+  const attachmentsText = attachments && attachments.length > 0 ? formatAttachmentsForPrompt(attachments) : '';
+  const attachmentsBlock = attachmentsText ? `\n\nПолные материалы вложений:\n${attachmentsText}` : '';
+  return { system, user: `Тема исследования: ${settings.topic}${contextBlock}${attachmentsBlock}` };
 }
 
 /** Запрашивает план у модели (smart). При сбое возвращает причину — вызывающий код строит запасной план. */
@@ -140,13 +156,15 @@ export async function requestPlan(
   settings: RunSettings,
   budget: Budget,
   extraContext?: string[],
+  attachments?: readonly AttachmentNote[],
 ): Promise<{ raw: RawPlan | null; failure?: string }> {
-  const { system, user } = buildPrompt(settings, extraContext);
+  const { system, user } = buildPrompt(settings, extraContext, attachments);
+  const userContent = buildMultimodalUserContent(user, attachments);
   const result = await chatJson(
     llm,
     [
       { role: 'system', content: system },
-      { role: 'user', content: user },
+      { role: 'user', content: userContent },
     ],
     { model: 'smart', temperature: 0.4, maxTokens: 4000, signal: budget.signalFor(PLAN_LIMIT_MS) },
   );
@@ -422,7 +440,8 @@ export async function buildPlan(
   settings: RunSettings,
   budget: Budget,
   extraContext?: string[],
+  attachments?: readonly AttachmentNote[],
 ): Promise<ResearchPlan> {
-  const { raw, failure } = await requestPlan(llm, settings, budget, extraContext);
+  const { raw, failure } = await requestPlan(llm, settings, budget, extraContext, attachments);
   return finalizePlan(raw, settings, failure);
 }

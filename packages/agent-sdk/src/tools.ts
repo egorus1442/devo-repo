@@ -6,6 +6,8 @@ import type {
   ToolFetchOptions,
   ToolFetchResponse,
 } from './types.js';
+import { createRunPython } from './python.js';
+import { createPollJob } from './pollJob.js';
 
 export const DEFAULT_TOOL_FETCH_TIMEOUT_MS = 30_000;
 const MAX_TOOL_FETCH_TIMEOUT_MS = 300_000;
@@ -147,8 +149,9 @@ export function createTools(params: {
   manifest: AgentManifest;
   signal: AbortSignal;
   redact: (text: string) => string;
+  onHeartbeat?: () => void;
 }): AgentTools {
-  const { manifest, signal: runSignal, redact } = params;
+  const { manifest, signal: runSignal, redact, onHeartbeat } = params;
   const allowedHosts = collectAllowedHosts(manifest);
   const defaultTimeoutMs = manifest.tools?.fetchTimeoutMs ?? DEFAULT_TOOL_FETCH_TIMEOUT_MS;
 
@@ -178,6 +181,8 @@ export function createTools(params: {
   };
 
   return {
+    runPython: createRunPython({ signal: runSignal, redact }),
+    pollJob: createPollJob({ signal: runSignal, redact, onHeartbeat }),
     async fetch(url: string | URL, opts: ToolFetchOptions = {}): Promise<ToolFetchResponse> {
       let currentUrl = assertTargetUrl(url);
       if (runSignal.aborted) {

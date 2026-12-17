@@ -32,6 +32,10 @@ COPY --from=build --chown=1000:1000 /repo/agents/${AGENT_SLUG} /repo/agents/${AG
 # /data — том агента (прогоны); единственное место записи, кроме /tmp.
 RUN mkdir -p /data && chown 1000:1000 /data
 VOLUME ["/data"]
+# Python для модуля точных расчётов (ctx.tools.runPython): только stdlib + numpy/scipy из Debian.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 python3-numpy python3-scipy \
+ && rm -rf /var/lib/apt/lists/*
 USER 1000:1000
 EXPOSE 8080
 CMD ["node", "dist/handler.js"]

@@ -1,13 +1,20 @@
 import type { AgentLlm } from '@office/agent-sdk';
+import { buildMultimodalUserContent, formatAttachmentsForPrompt } from './attachments';
 import { PLAN_LIMIT_MS, type Budget } from './budget';
 import { languageName, type RunSettings } from './input';
 import { asString, asStringArray, chatJson } from './llmJson';
 import { buildPlan, FILTERS_HELP, finalizePlan, parseRawPlan, type RawPlan } from './plan';
 import { GROUP_ORDER, SOURCE_GROUPS } from './sources';
-import type { Hypothesis, ResearchPlan, TaskSpec } from './types';
+import type { Hypothesis, HypothesisStatus, ResearchPlan, TaskSpec } from './types';
 
 export const MIN_HYPOTHESES = 3;
 export const MAX_HYPOTHESES = 5;
+
+const HYPOTHESIS_STATUSES: readonly HypothesisStatus[] = ['testing', 'supported', 'plausible', 'refuted'];
+
+function isHypothesisStatus(value: unknown): value is HypothesisStatus {
+  return typeof value === 'string' && (HYPOTHESIS_STATUSES as readonly string[]).includes(value);
+}
 
 function groupsHelp(): string {
   return GROUP_ORDER.map((g) => `${g} — ${SOURCE_GROUPS[g].title}`).join('; ');
@@ -38,7 +45,8 @@ export function fallbackHypotheses(spec: TaskSpec): Hypothesis[] {
   ];
 }
 
-export function parseHypotheses(value: unknown, spec: TaskSpec): Hypothesis[] {
+export function parseHypotheses(value: unknown, spec: TaskSpec, opts?: { padToMin?: boolean }): Hypothesis[] {
+  const padToMin = opts?.padToMin ?? true;
   const out: Hypothesis[] = [];
   if (Array.isArray(value)) {
     for (const item of value) {
@@ -48,17 +56,21 @@ export function parseHypotheses(value: unknown, spec: TaskSpec): Hypothesis[] {
       if (!title && !thesis) continue;
       const rawId = asString(obj?.id, 12).toUpperCase();
       const id = /^H\d+$/.test(rawId) && !out.some((h) => h.id === rawId) ? rawId : `H${out.length + 1}`;
+      const status = isHypothesisStatus(obj?.status) ? obj.status : undefined;
+      const verdictNote = asString(obj?.verdictNote ?? obj?.verdict, 260);
       out.push({
         id,
         title: title || `Версия ${out.length + 1}`,
         thesis: thesis || title,
         verifyWhat: asStringArray(obj?.verifyWhat ?? obj?.checks ?? obj?.evidence, 5, 160),
+        ...(status ? { status } : {}),
+        ...(verdictNote ? { verdictNote } : {}),
       });
       if (out.length >= MAX_HYPOTHESES) break;
     }
   }
 
-  if (out.length < MIN_HYPOTHESES) {
+  if (padToMin && out.length < MIN_HYPOTHESES) {
     const fallbacks = fallbackHypotheses(spec);
     for (const fb of fallbacks) {
       if (out.length >= MIN_HYPOTHESES) break;
@@ -94,10 +106,12 @@ function buildInvestigationPrompt(spec: TaskSpec, settings: RunSettings): { syst
     '{"hypotheses":[{"id":"H1","title":"…","thesis":"…","verifyWhat":["…"]}],"languages":["en","ru"],"assumptions":[],"concepts":[{"name":"…","variants":["…"]}],"sections":["…"],"questions":[{"q":"…","lang":"en","group":"patents","hypothesisId":"H1"},{"q":"\\"…\\" datasheet","lang":"en","group":"web","hypothesisId":"H2","exact":true}],"reserve":[{"q":"…","lang":"ru","group":"science","hypothesisId":"H2"}],"extraSources":[{"name":"…","domain":"…","group":"registries","why":"…"}]}',
   ].join('\n');
 
+  const attachmentsBlock = formatAttachmentsForPrompt(spec.attachments);
   const userLines = [
     `Исходный запрос: ${spec.originalTopic}`,
     spec.objective !== spec.originalTopic ? `Уточнённая цель: ${spec.objective}` : '',
     spec.knownFacts.length > 0 ? `Известные вводные и данные из вложений:\n${spec.knownFacts.map((f) => `- ${f}`).join('\n')}` : '',
+    attachmentsBlock ? `Полные материалы вложений:\n${attachmentsBlock}` : '',
     spec.clarifications.length > 0
       ? `Ответы пользователя на уточнения:\n${spec.clarifications.map((c) => `- ${c.question}: ${c.answer}`).join('\n')}`
       : '',
@@ -114,11 +128,12 @@ export async function requestInvestigationPlan(
   budget: Budget,
 ): Promise<{ raw: RawPlan | null; hypotheses: Hypothesis[]; failure?: string }> {
   const { system, user } = buildInvestigationPrompt(spec, settings);
+  const userContent = buildMultimodalUserContent(user, spec.attachments);
   const result = await chatJson(
     llm,
     [
       { role: 'system', content: system },
-      { role: 'user', content: user },
+      { role: 'user', content: userContent },
     ],
     { model: 'smart', temperature: 0.35, maxTokens: 4500, signal: budget.signalFor(PLAN_LIMIT_MS) },
   );
@@ -147,7 +162,7 @@ function isSimilarAssumption(a: string, b: string): boolean {
   return overlap / Math.min(setA.size, setB.size) >= 0.6;
 }
 
-function mergeAssumptions(planAssumptions: string[], specAssumptions: string[]): string[] {
+export function mergeAssumptions(planAssumptions: string[], specAssumptions: string[]): string[] {
   const out: string[] = [];
   for (const item of [...specAssumptions, ...planAssumptions]) {
     const clean = item.trim().replace(/\.+$/, '') + '.';
@@ -172,7 +187,7 @@ export async function buildOrchestratedPlan(args: {
   const { llm, spec, settings, budget } = args;
 
   if (spec.mode === 'overview') {
-    const plan = await buildPlan(llm, settings, budget, spec.knownFacts);
+    const plan = await buildPlan(llm, settings, budget, spec.knownFacts, spec.attachments);
     return {
       ...plan,
       assumptions: mergeAssumptions(plan.assumptions, spec.assumptions),

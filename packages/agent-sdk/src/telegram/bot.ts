@@ -90,6 +90,7 @@ export class TelegramChannel {
 
   async start(): Promise<void> {
     await this.configureBot();
+    if (this.abort.signal.aborted) return;
     this.watchTimer = setInterval(() => void this.tick(), this.opts.watchIntervalMs ?? WATCH_INTERVAL_MS);
     this.loopDone = this.loop();
   }

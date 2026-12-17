@@ -1,5 +1,6 @@
 import { shorten } from '../extract';
 import { GROUP_ORDER, rateSource, SOURCE_GROUPS } from '../sources';
+import type { EvidenceItem } from '../tools/types';
 import type { Fact, Hypothesis, Reliability, Source } from '../types';
 import { diagramFromCode, DIAGRAM_LANGS } from './diagrams';
 import { inlineText, isHttpUrl, parseInline, parseMarkdown } from './markdown';
@@ -42,10 +43,10 @@ export function shortTitle(text: string, max = MAX_TITLE): string {
   return `${clean.slice(0, max - 1).replace(/[,;:\s]+\S*$/, '')}…`;
 }
 
-/** Убирает сноски вида [1], [1, 2], [S3], [^2], 【4】 — и не трогает «[2022]», «S400» и ссылки [текст](url). */
+/** Убирает сноски вида [1], [1, 2], [S3], [C1], [E2], [^2], 【4】 — и не трогает «[2022]», «S400» и ссылки [текст](url). */
 export function stripCitations(text: string): string {
   return text
-    .replace(/\s*\[\^?\s*S?\d{1,3}(?:\s*[,;–-]\s*S?\d{1,3})*\s*\](?!\()/gi, (m) => (/\[\s*\d{4}\s*\]/.test(m) ? m : ''))
+    .replace(/\s*\[\^?\s*[SCE]?\d{1,3}(?:\s*[,;–-]\s*[SCE]?\d{1,3})*\s*\](?!\()/gi, (m) => (/\[\s*\d{4}\s*\]/.test(m) ? m : ''))
     .replace(/\s*【[^】]*】/g, '')
     .replace(/[ \t]+([.,;:!?])/g, '$1');
 }
@@ -223,6 +224,7 @@ export function fallbackBody(args: {
   hypotheses: Hypothesis[];
   assumptions: string[];
   reason: 'no-search' | 'no-results' | 'no-model';
+  evidence?: EvidenceItem[];
 }): { body: string; basis: number[] } {
   const { sources, facts, hypotheses } = args;
   const byId = new Map(sources.map((s) => [s.id, s]));
@@ -242,6 +244,18 @@ export function fallbackBody(args: {
       parts.push(`### ${escapeMd(h.title)}`, escapeMd(h.thesis));
       if (h.verifyWhat.length > 0) parts.push(h.verifyWhat.map((v) => `- ${escapeMd(v)}`).join('\n'));
     }
+  }
+
+  const extraEvidence = (args.evidence ?? []).filter(
+    (e) => (e.kind !== 'search' || /^[CE]\d+/i.test(e.id)) && (Boolean(e.summary.trim()) || Boolean(e.data)),
+  );
+  if (extraEvidence.length > 0) {
+    parts.push(
+      '## Расчёты и данные среды',
+      extraEvidence
+        .map((e) => `- **${escapeMd(e.title || e.id)}**: ${escapeMd(shorten(e.summary || JSON.stringify(e.data ?? {}), 360))}`)
+        .join('\n'),
+    );
   }
 
   const seen = new Set<string>();

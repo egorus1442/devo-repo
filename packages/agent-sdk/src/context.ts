@@ -16,6 +16,7 @@ export interface ContextHooks {
   progress(percent: number, text: string): void;
   log(text: string): void;
   askQuestions?(questions: AgentQuestion[], opts?: AskQuestionsOptions): Promise<QuestionReply>;
+  heartbeat?(): void;
 }
 
 export function createContext(params: {
@@ -44,7 +45,7 @@ export function createContext(params: {
       },
     },
     files: createFiles(path.join(runDir, 'input'), path.join(runDir, 'output')),
-    tools: createTools({ manifest, signal: params.signal, redact }),
+    tools: createTools({ manifest, signal: params.signal, redact, onHeartbeat: () => hooks.heartbeat?.() }),
     async askQuestions(questions, opts) {
       const normalized = normalizeQuestions(questions);
       if (normalized.length === 0) {
@@ -56,9 +57,14 @@ export function createContext(params: {
       const sanitizedOpts = opts?.prompt ? { ...opts, prompt: redact(opts.prompt) } : opts;
       return hooks.askQuestions(normalized, sanitizedOpts);
     },
-    progress: (percent, text = '') =>
-      hooks.progress(Math.max(0, Math.min(100, Math.round(percent))), redact(text)),
-    log: (text) => hooks.log(redact(String(text))),
+    progress: (percent, text = '') => {
+      hooks.heartbeat?.();
+      hooks.progress(Math.max(0, Math.min(100, Math.round(percent))), redact(text));
+    },
+    log: (text) => {
+      hooks.heartbeat?.();
+      hooks.log(redact(String(text)));
+    },
     user: params.user,
     signal: params.signal,
   };
