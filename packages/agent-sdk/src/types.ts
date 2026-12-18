@@ -167,6 +167,65 @@ export interface AgentLlm {
   chatRaw(messages: ChatMessage[], opts?: ChatOptions): Promise<unknown>;
 }
 
+/** Найденный фрагмент документа. */
+export interface RagHit {
+  docId: string;
+  title: string;
+  /** Номер фрагмента внутри документа (с нуля). */
+  chunkIndex: number;
+  text: string;
+  /** Метаданные фрагмента: `file`, `section` (заголовок Markdown), `rowStart`/`rowEnd` для таблиц и всё, что передал агент. */
+  meta: Record<string, unknown>;
+  /** Релевантность: чем больше, тем лучше. Шкала зависит от режима (платформа или локальный BM25). */
+  score: number;
+}
+
+/** Документ в хранилище прогона. */
+export interface RagDocument {
+  docId: string;
+  title: string;
+  /** Число фрагментов. */
+  chunks: number;
+  /** ISO-дата добавления. */
+  createdAt: string;
+}
+
+/**
+ * Поиск по документам пользователя в рамках текущего прогона (`runId` подставляет SDK).
+ * Хранилище на прогон, автоматически не удаляется. Без платформы (нет `OFFICE_RAG_URL`)
+ * работает локальный запасной режим: та же нарезка, поиск BM25 по ключевым словам.
+ */
+export interface AgentRag {
+  /** Настроено ли хранилище платформы (есть OFFICE_RAG_URL). Без него работает локальный запасной режим. */
+  readonly available: boolean;
+  /**
+   * Добавляет или обновляет текст. `docId` задаёт агент; повтор с тем же текстом ничего не делает,
+   * с другим — заменяет фрагменты документа. Лимиты: документ до 5 МБ, прогон до 20 МБ и 10 000 фрагментов.
+   */
+  addText(
+    docId: string,
+    text: string,
+    opts?: { title?: string; meta?: Record<string, unknown> },
+  ): Promise<{ docId: string; chunks: number }>;
+  /**
+   * Читает файл прогона и добавляет его: txt, md, docx, pdf — через `files.readText`;
+   * xlsx, csv — через `files.readTable` (строка таблицы → строка «колонка: значение; колонка2: значение2»).
+   * `docId` и `title` по умолчанию — имя файла. Если текст не извлёкся — ошибка.
+   */
+  addFile(
+    name: string,
+    opts?: { docId?: string; title?: string; meta?: Record<string, unknown> },
+  ): Promise<{ docId: string; chunks: number }>;
+  /** Ищет самые релевантные фрагменты. `k` по умолчанию 6, максимум 20; `docIds` ограничивает поиск документами. */
+  search(query: string, opts?: { k?: number; docIds?: string[] }): Promise<RagHit[]>;
+  /** Список документов прогона. */
+  list(): Promise<RagDocument[]>;
+  /** Удаляет документ (отсутствующий — не ошибка). */
+  remove(docId: string): Promise<void>;
+  /** Удаляет все документы прогона. */
+  clear(): Promise<void>;
+}
+
 export interface ToolFetchOptions {
   method?: string;
   headers?: Record<string, string> | Array<[string, string]> | Headers;
@@ -263,6 +322,8 @@ export interface RunPythonResult {
 export interface AgentContext {
   runId: string;
   llm: AgentLlm;
+  /** Поиск по документам прогона (RAG). */
+  rag: AgentRag;
   secrets: { get(key: string): string };
   files: AgentFiles;
   tools: AgentTools;

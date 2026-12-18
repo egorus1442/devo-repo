@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createContext } from './context.js';
+import { createMemoryRag } from './rag.js';
 import type {
   AgentContext,
   AgentManifest,
@@ -83,5 +84,7 @@ export function createTestContext(opts: {
       },
     },
   });
+  // Мок RAG: хранилище в памяти, без файлов и сети (детерминированный BM25).
+  ctx.rag = createMemoryRag(ctx.files);
   return Object.assign(ctx, { runDir, logs, progressLog, askedQuestions });
 }

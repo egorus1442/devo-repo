@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { createFiles } from './files.js';
 import { createLlm } from './llm.js';
+import { createRag } from './rag.js';
 import { createSecretRedactor } from './redact.js';
 import { createTools, normalizeQuestions } from './tools.js';
 import type {
@@ -33,9 +34,23 @@ export function createContext(params: {
   const allowed = new Set((manifest.secrets ?? []).map((s) => s.key));
   const redact = createSecretRedactor(allowed, env);
 
+  const files = createFiles(path.join(runDir, 'input'), path.join(runDir, 'output'));
+
   return {
     runId: params.runId,
     llm: createLlm(env),
+    rag: createRag({
+      env,
+      runId: params.runId,
+      runDir,
+      files,
+      signal: params.signal,
+      redact,
+      warn: (text) => {
+        hooks.heartbeat?.();
+        hooks.log(redact(text));
+      },
+    }),
     secrets: {
       get(key) {
         if (!allowed.has(key)) throw new Error(`Секрет «${key}» не объявлен в agent.json (secrets)`);
@@ -44,7 +59,7 @@ export function createContext(params: {
         return value;
       },
     },
-    files: createFiles(path.join(runDir, 'input'), path.join(runDir, 'output')),
+    files,
     tools: createTools({ manifest, signal: params.signal, redact, onHeartbeat: () => hooks.heartbeat?.() }),
     async askQuestions(questions, opts) {
       const normalized = normalizeQuestions(questions);

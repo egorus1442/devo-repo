@@ -30,8 +30,19 @@ npx office-agent dev | validate | test:acceptance | build
 
 ## Правила
 
-- Агент содержит только бизнес-логику. LLM — `ctx.llm`, секреты — `ctx.secrets`, файлы — `ctx.files`.
+- Агент содержит только бизнес-логику. LLM — `ctx.llm`, секреты — `ctx.secrets`, файлы — `ctx.files`, поиск по документам — `ctx.rag`.
 - Модель выбирается уровнем, а не именем: `ctx.llm.chat(messages, { model: 'smart' })`. `fast` (по умолчанию) — короткие ответы, извлечение и простые тексты; `smart` — сложные рассуждения, длинный контекст, большие документы с аккуратным форматированием. Конкретные модели за уровнями задаёт платформа; имена моделей провайдера шлюз отклоняет.
+- `ctx.rag` нужен, когда агенту надо искать по документам пользователя, которые не помещаются в один запрос к модели, или ссылаться на источник (файл, раздел, строки таблицы). Короткие документы проще отдать модели целиком через `ctx.files.readText`.
+
+  ```ts
+  await ctx.rag.addFile(input.file); // txt, md, docx, pdf, xlsx, csv; docId по умолчанию — имя файла
+  await ctx.rag.addText('brief', input.text, { title: 'Бриф' }); // повтор с тем же текстом ничего не меняет
+  const hits = await ctx.rag.search('сроки поставки', { k: 5 });
+  const context = hits.map((h) => `[${h.title}] ${h.text}`).join('\n\n');
+  const answer = await ctx.llm.chat([{ role: 'user', content: `Контекст:\n${context}\n\nВопрос: ...` }]);
+  ```
+
+  Ограничения: хранилище своё на каждый прогон и не удаляется автоматически (`ctx.rag.clear()` — вручную); лимиты — документ до 5 МБ текста, прогон до 20 МБ и 10 000 фрагментов (при превышении — `RagError` со статусом 413). Без платформы (`OFFICE_RAG_URL` не задан, `ctx.rag.available === false`, или она ответила 503) работает локальный режим: та же нарезка, поиск по ключевым словам (BM25) без эмбеддингов, данные в `.rag/` папки прогона; в лог прогона пишется одно предупреждение. В юнит-тестах `createTestContext` даёт `ctx.rag` в памяти.
 - Фото, сканы и PDF без текста — картинками в `ctx.llm`: `content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: 'data:image/png;base64,...' } }]`.
 - В `src/` запрещены `fetch`, `axios`, сетевые модули и `process.env`; в `ui/` — импорты не из `@office/office-ui` и свои CSS. Проверяет `office-agent validate`.
 - Без LLM приёмка должна проходить, если примеры используют `exact` или `fields`; `llm_judge` требует `OFFICE_LLM_URL` и `OFFICE_AGENT_TOKEN`.

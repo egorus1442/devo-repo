@@ -1,6 +1,7 @@
 import { defineAgent, type AgentContext } from '@office/agent-sdk';
 
 export async function handler(input: { text: string; file?: string }, ctx: AgentContext) {
+  // Подсказка: для поиска по большим документам есть ctx.rag (addFile / addText / search), см. README, раздел «Правила».
   ctx.progress(10, 'Читаю вход');
   let result = `Получено: ${input.text}`;
 
