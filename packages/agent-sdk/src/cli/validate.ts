@@ -8,6 +8,18 @@ export interface ValidateResult {
   errors: string[];
 }
 
+const methods: Record<string, string> = {
+  'documents.pdf': 'documents.pdf',
+  'documents.docx': 'documents.docx',
+  'documents.ocr': 'ocr',
+  'documents.read': 'documents.read',
+  'audio.transcribe': 'audio',
+  'compute.calculate': 'compute',
+  'web.search': 'web',
+  'web.extract': 'web',
+  'embeddings.embed': 'embeddings',
+};
+
 const REQUIRED_REQUIREMENTS = ['brief.md', 'acceptance.md'];
 
 /** Конфиг ESLint берётся из SDK, а не из папки агента: ослабить правила в агенте нельзя. */
@@ -21,7 +33,8 @@ async function lint(agentDir: string): Promise<string[]> {
   const errors: string[] = [];
   for (const r of results) {
     for (const m of r.messages) {
-      if (m.severity === 2) errors.push(`${path.relative(agentDir, r.filePath)}:${m.line}:${m.column} ${m.message} (${m.ruleId ?? 'parse'})`);
+      if (m.severity === 2)
+        errors.push(`${path.relative(agentDir, r.filePath)}:${m.line}:${m.column} ${m.message} (${m.ruleId ?? 'parse'})`);
     }
   }
   return errors;
@@ -47,6 +60,18 @@ export async function validateAgent(agentDir: string): Promise<ValidateResult> {
     errors.push(`agent.json: slug «${manifest.slug}» не совпадает с именем папки «${path.basename(agentDir)}»`);
   }
 
+  if (manifest?.capabilities) {
+    const dir = path.join(agentDir, 'src');
+    const files = existsSync(dir) ? readdirSync(dir, { recursive: true, encoding: 'utf8' }) : [];
+    for (const name of files.filter((f) => /\.tsx?$/.test(f))) {
+      const text = readFileSync(path.join(dir, name), 'utf8');
+      for (const match of text.matchAll(/\bctx\.(\w+\.\w+)\s*\(/g)) {
+        const key = methods[match[1]!];
+        if (key && !manifest.capabilities.includes(key)) errors.push(name + ': добавьте ' + key + ' в capabilities');
+      }
+    }
+  }
+
   if (!existsSync(path.join(agentDir, 'src', 'handler.ts'))) errors.push('нет src/handler.ts');
 
   const reqDir = path.join(agentDir, 'requirements');
@@ -61,7 +86,8 @@ export async function validateAgent(agentDir: string): Promise<ValidateResult> {
       : [];
     if (examples.length === 0) errors.push('requirements/examples/ не содержит ни одного примера');
     for (const id of examples) {
-      if (!existsSync(path.join(examplesDir, id, 'case.json'))) errors.push(`requirements/examples/${id}/case.json отсутствует`);
+      if (!existsSync(path.join(examplesDir, id, 'case.json')))
+        errors.push(`requirements/examples/${id}/case.json отсутствует`);
     }
   }
 

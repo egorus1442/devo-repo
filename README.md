@@ -43,11 +43,21 @@ npx office-agent dev | validate | test:acceptance | build
   ```
 
   Ограничения: хранилище своё на каждый прогон и не удаляется автоматически (`ctx.rag.clear()` — вручную); лимиты — документ до 5 МБ текста, прогон до 20 МБ и 10 000 фрагментов (при превышении — `RagError` со статусом 413). Без платформы (`OFFICE_RAG_URL` не задан, `ctx.rag.available === false`, или она ответила 503) работает локальный режим: та же нарезка, поиск по ключевым словам (BM25) без эмбеддингов, данные в `.rag/` папки прогона; в лог прогона пишется одно предупреждение. В юнит-тестах `createTestContext` даёт `ctx.rag` в памяти.
-- Фото, сканы и PDF без текста — картинками в `ctx.llm`: `content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: 'data:image/png;base64,...' } }]`.
+- Для чтения сканов и PDF без текста используйте `ctx.documents.ocr`. Он вызывается явно, независимо от RAG. Для анализа изображения без постраничного OCR используйте мультимодальный запрос через `ctx.llm`.
 - В `src/` запрещены `fetch`, `axios`, сетевые модули и `process.env`; в `ui/` — импорты не из `@office/office-ui` и свои CSS. Проверяет `office-agent validate`.
 - Без LLM приёмка должна проходить, если примеры используют `exact` или `fields`; `llm_judge` требует `OFFICE_LLM_URL` и `OFFICE_AGENT_TOKEN`.
 - Локальные ключи — в `.env.local` (не коммитится).
 - После добавления агента запустите `npm install`, чтобы обновился `package-lock.json` (Dockerfile использует `npm ci`).
+
+### Руководства инструментов
+
+Добавьте используемые идентификаторы в массив `capabilities` файла `agent.json`. В [каталоге SDK](packages/agent-sdk/docs/tools) каждый файл назван по идентификатору. Открывайте только нужные для задачи руководства. Примеры — фрагменты асинхронного обработчика с аргументом `ctx: AgentContext`. Указанные в них файлы должны быть доступны в текущем прогоне.
+
+- [Модели](packages/agent-sdk/docs/tools/llm.md), [эмбеддинги](packages/agent-sdk/docs/tools/embeddings.md), [RAG](packages/agent-sdk/docs/tools/rag.md).
+- [Чтение](packages/agent-sdk/docs/tools/documents.read.md), [PDF](packages/agent-sdk/docs/tools/documents.pdf.md), [DOCX](packages/agent-sdk/docs/tools/documents.docx.md).
+- [OCR и пример обработки заказа](packages/agent-sdk/docs/tools/ocr.md), [речь](packages/agent-sdk/docs/tools/audio.md), [расчёты](packages/agent-sdk/docs/tools/compute.md), [поиск](packages/agent-sdk/docs/tools/web.md).
+
+Для нового инструмента добавьте руководство с примерами в блоках `ts` и идентификатор в схему манифеста. Команда `npm test -w @office/agent-sdk -- toolGuides` проверяет типы и запускает блоки с тестовыми данными. Она также входит в `npm test` на CI. Платные сервисы подменены. Файлы, поиск в памяти и тестовый Python работают локально.
 
 ## Кто что меняет
 

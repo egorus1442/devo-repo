@@ -1,6 +1,7 @@
 import {
   type AgentApi,
   type AgentManifest,
+  Badge,
   Button,
   Card,
   CardBody,
@@ -12,7 +13,8 @@ import {
   type RunView,
 } from '@office/office-ui';
 import { Markdown } from './Markdown';
-import { isActive, isNeedsInput } from './state';
+import { createRedactor } from '../src/redact';
+import { isActive, isNeedsInput, reportWarning } from './state';
 
 function DownloadLink({ href, filename, label }: { href: string; filename: string; label: string }) {
   return (
@@ -52,6 +54,12 @@ export function ResultPanel({
   const pdfFile = typeof output.reportPdf === 'string' ? output.reportPdf : null;
   const mdFile = typeof output.reportMd === 'string' ? output.reportMd : null;
   const markdown = typeof output.markdown === 'string' ? output.markdown : '';
+  const warning = reportWarning(run);
+  const topic = run.input?.topic;
+  const legacyTitle = warning && !output.reportStatus && typeof output.title === 'string' &&
+    output.title.endsWith('…') && typeof topic === 'string' && topic.trim()
+    ? createRedactor([]).text(topic.trim())
+    : undefined;
   const summary = typeof output.summary === 'string' ? output.summary : '';
 
   return (
@@ -65,6 +73,7 @@ export function ResultPanel({
                   Новый запуск
                 </Button>
               )}
+              {warning && <Badge tone="attention">{warning}</Badge>}
               {needsInput && <RunStatusBadge status={run.status} />}
             </div>
             {run.status === 'done' && (pdfFile || mdFile) && (
@@ -94,7 +103,7 @@ export function ResultPanel({
 
         {run.status === 'done' &&
           (markdown ? (
-            <Markdown source={markdown} />
+            <Markdown source={markdown} titleOverride={legacyTitle} />
           ) : (
             <p className="whitespace-pre-wrap text-[0.9375rem] leading-relaxed text-ink">
               {summary || 'Отчёт сформирован и доступен для скачивания.'}

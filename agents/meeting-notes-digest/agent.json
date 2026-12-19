@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "capabilities": ["llm", "audio"],
   "slug": "meeting-notes-digest",
   "name": "Заметки после совещаний",
   "description": "Из голосовой записи или текста делает короткое структурированное сообщение: резюме, задачи, идеи, риски",

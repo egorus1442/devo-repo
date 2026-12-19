@@ -404,30 +404,22 @@ export async function runInvestigationGraph(args: {
     const res = await chatJson(deps.llm, buildSupervisorMessages(spec, settings, state, available, wave, config, pending), {
       model: 'smart',
       temperature: 0.2,
-      maxTokens: 2500,
       retries: 1,
       signal: budget.signalFor(SUPERVISOR_STEP_LIMIT_MS),
     });
 
+    const canStartSearch = wave === 1 && toolMap.has('deep_search') && deps.providers.length > 0;
     let supervisorCalls: PlannedToolCall[] = [];
+    if (ctx.signal.aborted) {
+      stopCause = 'aborted';
+      break;
+    }
     if (!res.ok) {
       state.details.push(`Главный агент (волна ${wave}): ${res.reason}.`);
-      if (wave === 1) {
-        if (spec.mode === 'investigation' && state.hypotheses.length === 0) {
-          state.hypotheses = fallbackHypotheses(spec);
-        }
-        if (deps.providers.length > 0 && toolMap.has('deep_search')) {
-          await executeToolCalls(
-            [{ tool: 'deep_search', reason: 'Резервный сбор при сбое Главного агента', args: { mode: 'broad' } }],
-            1,
-            baseCtx,
-            toolMap,
-          );
-        }
-        stopCause = 'supervisor_failed';
-        break;
+      if (wave === 1 && spec.mode === 'investigation' && state.hypotheses.length === 0) {
+        state.hypotheses = fallbackHypotheses(spec);
       }
-      if (!pending || pending.calls.length === 0) {
+      if (!pending?.calls.length && !canStartSearch) {
         stopCause = 'supervisor_failed';
         break;
       }
@@ -442,7 +434,12 @@ export async function runInvestigationGraph(args: {
     }
 
     const reflectionCalls = pending?.calls ?? [];
-    const calls = mergeWaveCalls(reflectionCalls, supervisorCalls);
+    let calls = mergeWaveCalls(reflectionCalls, supervisorCalls);
+    // В первой волне ещё нет данных для отчёта. Пустое решение не должно завершать исследование.
+    if (canStartSearch && !calls.some((call) => toolMap.has(call.tool))) {
+      log('Главный агент не выбрал доступный модуль. Начинаю первичный поиск.');
+      calls = [{ tool: 'deep_search', reason: 'Первичный сбор данных', args: { mode: 'broad' } }];
+    }
     if (calls.length === 0) {
       stopCause = 'no_calls';
       break;

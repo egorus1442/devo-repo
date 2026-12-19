@@ -135,7 +135,7 @@ export async function requestInvestigationPlan(
       { role: 'system', content: system },
       { role: 'user', content: userContent },
     ],
-    { model: 'smart', temperature: 0.35, maxTokens: 4500, signal: budget.signalFor(PLAN_LIMIT_MS) },
+    { model: 'smart', temperature: 0.35, signal: budget.signalFor(PLAN_LIMIT_MS) },
   );
   if (!result.ok) {
     return { raw: null, hypotheses: fallbackHypotheses(spec), failure: result.reason };

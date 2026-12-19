@@ -1,7 +1,9 @@
+import { createCapabilities } from './capabilities.js';
 import path from 'node:path';
 import { createFiles } from './files.js';
 import { createLlm } from './llm.js';
 import { createRag } from './rag.js';
+import { createRunState } from './runState.js';
 import { createSecretRedactor } from './redact.js';
 import { createTools, normalizeQuestions } from './tools.js';
 import type {
@@ -36,9 +38,13 @@ export function createContext(params: {
 
   const files = createFiles(path.join(runDir, 'input'), path.join(runDir, 'output'));
 
+  const llm = createLlm(env, params.runId);
+  const tools = createTools({ manifest, signal: params.signal, redact, onHeartbeat: () => hooks.heartbeat?.() });
   return {
+    ...createCapabilities(env, params.runId, params.signal, files, llm, tools, hooks.heartbeat,
+      createSecretRedactor([...allowed, 'OFFICE_AGENT_TOKEN'], env)),
     runId: params.runId,
-    llm: createLlm(env),
+    llm,
     rag: createRag({
       env,
       runId: params.runId,
@@ -60,7 +66,8 @@ export function createContext(params: {
       },
     },
     files,
-    tools: createTools({ manifest, signal: params.signal, redact, onHeartbeat: () => hooks.heartbeat?.() }),
+    state: createRunState(runDir),
+    tools,
     async askQuestions(questions, opts) {
       const normalized = normalizeQuestions(questions);
       if (normalized.length === 0) {

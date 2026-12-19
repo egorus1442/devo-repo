@@ -20,6 +20,7 @@ describe('runResearch: полный прогон', () => {
 
     const out = await runResearch({ topic: DRONES_TOPIC }, ctx, deps);
 
+    expect(out.reportStatus).toBe('complete');
     expect(out.reportPdf).toBe('report.pdf');
     expect(out.reportMd).toBe('report.md');
     expect(outputFiles(ctx)).toEqual(['report.md', 'report.pdf']);
@@ -96,6 +97,7 @@ describe('runResearch: полный прогон', () => {
       ctx,
       makeDeps({ providers: [], llm: fakeLlm({ available: false }), providerNotes: ['Ключ поискового сервиса не задан: поиск не выполнялся.'] }),
     );
+    expect(out.reportStatus).toBe('empty');
     const notice = 'Поиск не выполнялся: поисковый сервис не подключён.';
     expect(String(out.summary)).toContain(notice);
     expect(String(out.summary)).toContain('Отчёт не содержит найденных данных');
@@ -155,6 +157,25 @@ describe('runResearch: полный прогон', () => {
 });
 
 describe('runResearch: время и сбои', () => {
+  it('после временного сбоя выдаёт полный отчёт без локального ограничения ответа модели', async () => {
+    const llm = fakeLlm();
+    const chat = llm.chat.bind(llm);
+    const limits: Array<number | undefined> = [];
+    let attempts = 0;
+    llm.chat = async (messages, opts) => {
+      limits.push(opts?.maxTokens);
+      if (String(messages[0]?.content).startsWith('Ты — аналитик') && ++attempts === 1) {
+        throw new Error('LLM-шлюз вернул 503');
+      }
+      return chat(messages, opts);
+    };
+    const out = await runResearch({ topic: 'Форматы электронных книг для библиотек' }, testContext(),
+      makeDeps({ llm, providers: [fakeProvider('Tavily', [])] }));
+    expect(attempts).toBe(2);
+    expect(limits.every((limit) => limit === undefined)).toBe(true);
+    expect(out.reportStatus).toBe('complete');
+  });
+
   it('при исчерпании лимита отчёт выдаётся по найденному, недобор назван в сводке (AC-11)', async () => {
     const ctx = testContext();
     const clock = { t: Date.now() };
@@ -198,6 +219,7 @@ describe('runResearch: время и сбои', () => {
     const llmCalls: Array<{ kind: string; model?: string; text: string }> = [];
     const out = await runResearch({ topic: DRONES_TOPIC }, ctx, makeDeps({ providers: [fakeProvider('Сервис 1 · Tavily', [])], llm: fakeLlm({ failOn: ['synth'], calls: llmCalls }) }));
     const synth = llmCalls.filter((c) => c.kind === 'synth');
+    expect(out.reportStatus).toBe('partial');
     expect(synth).toHaveLength(2);
     expect(synth.every((c) => c.model === 'smart')).toBe(true);
     expect(String(out.summary)).toContain('Сведение выполнено без языковой модели');
@@ -236,6 +258,7 @@ describe('runResearch: время и сбои', () => {
     const out = (await handler({ topic: DRONES_TOPIC }, ctx)) as Record<string, unknown>;
     expect(String(out.summary)).toContain('Поиск не выполнялся: поисковый сервис не подключён.');
     expect(ctx.logs.join('\n')).toContain('Ключ поискового сервиса не задан');
+    expect(out.reportStatus).toBe('empty');
     expect(out.reportPdf).toBe('report.pdf');
     expect(outputFiles(ctx)).toEqual(['report.md', 'report.pdf']);
   });

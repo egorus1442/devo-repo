@@ -18,7 +18,6 @@ export interface ReportDoc {
 /** Разделы, которые модель могла дописать сама: в отчёте их быть не должно (список источников добавляет код). */
 const FORBIDDEN_SECTION =
   /^(источники|список источников|литература|ссылки|sources|references|где искали|методика|методология|журнал поиска|журнал поисковых вопросов|что не удалось найти|ограничения запуска|разделы отчёта)(?=$|[\s:.,(])/i;
-const MAX_TITLE = 90;
 const MAX_APPENDIX_SOURCES = 25;
 const LEVEL_WEIGHT: Record<Reliability, number> = { высокая: 3, средняя: 2, низкая: 1 };
 
@@ -37,7 +36,7 @@ export function normalizeUrl(url: string): string {
     .toLowerCase();
 }
 
-export function shortTitle(text: string, max = MAX_TITLE): string {
+function shortSourceTitle(text: string, max: number): string {
   const clean = text.replace(/\s+/g, ' ').replace(/[.:;,\s]+$/, '').trim();
   if (clean.length <= max) return clean;
   return `${clean.slice(0, max - 1).replace(/[,;:\s]+\S*$/, '')}…`;
@@ -129,7 +128,7 @@ export function sanitizeReport(raw: string, sources: Source[], fallbackTitle: st
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  return { title: shortTitle(title || fallbackTitle), body, linked: [...new Set(linked)] };
+  return { title: (title || fallbackTitle).replace(/\s+/g, ' ').trim(), body, linked: [...new Set(linked)] };
 }
 
 /** Короткий ответ — первый выделенный блок (цитата) в начале тела, иначе первый абзац. */
@@ -160,7 +159,7 @@ function sourceTitle(s: Source): string {
     .replace(/\s+[-–|·]\s+(Google Patents|YouTube|Medium|GitHub|Хабр|Telegram|Reddit)$/i, '')
     .replace(/\s+/g, ' ')
     .trim();
-  return shortTitle(t && !/^https?:\/\//.test(t) ? t : s.domain, 110).replace(/[[\]]/g, '');
+  return shortSourceTitle(t && !/^https?:\/\//.test(t) ? t : s.domain, 110).replace(/[[\]]/g, '');
 }
 
 /**
@@ -224,16 +223,19 @@ export function fallbackBody(args: {
   hypotheses: Hypothesis[];
   assumptions: string[];
   reason: 'no-search' | 'no-results' | 'no-model';
+  searchConnected?: boolean;
   evidence?: EvidenceItem[];
 }): { body: string; basis: number[] } {
   const { sources, facts, hypotheses } = args;
   const byId = new Map(sources.map((s) => [s.id, s]));
   const lead =
     args.reason === 'no-search'
-      ? 'Поиск не выполнялся: поисковый сервис не подключён. Отчёт не содержит найденных данных — ниже только постановка задачи.'
+      ? args.searchConnected
+        ? 'Поиск не выполнялся. Данных для проверки версий нет.'
+        : 'Поиск не выполнялся: поисковый сервис не подключён. Отчёт не содержит найденных данных — ниже только постановка задачи.'
       : args.reason === 'no-results'
       ? 'Открытых данных по теме найти не удалось: поиск не вернул доступных источников. Выводов по существу нет.'
-      : 'Аналитическую часть подготовить не удалось: языковая модель не ответила. Ниже — собранные факты без обработки, сгруппированные по типам источников.';
+      : 'Аналитическую часть подготовить не удалось. Ниже приведены собранные факты по типам источников.';
   const parts: string[] = [`> ${lead}`];
 
   if (args.assumptions.length > 0) parts.push(`*${escapeMd(args.assumptions.join(' '))}*`);

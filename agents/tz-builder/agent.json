@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "capabilities": ["llm", "rag", "documents.read", "documents.pdf", "documents.docx"],
+  "slug": "tz-builder",
+  "name": "Составитель ТЗ",
+  "description": "Проводит интервью на языке бизнеса и собирает проверяемое ТЗ на ИИ-агента или автоматизацию: сценарии, границы, данные, интеграции, метрики, приёмку и открытые вопросы",
+  "telegram": {
+    "intro": "Помогу превратить идею ИИ-агента или автоматизации в понятное ТЗ для разработчика. Задам вопросы по одному, учту ваши документы, пришлю черновик на проверку и итоговое ТЗ в PDF, DOCX и Markdown.",
+    "prompt": "задачу своими словами: что хотите автоматизировать и зачем"
+  },
+  "input": {
+    "type": "object",
+    "properties": {
+      "task": {
+        "type": "string",
+        "format": "textarea",
+        "title": "Что нужно сделать",
+        "description": "Своими словами: какую задачу должен решать агент или автоматизация"
+      },
+      "materials": {
+        "type": "array",
+        "title": "Материалы (необязательно)",
+        "description": "Регламенты, FAQ, примеры обращений, выгрузки: txt, md, docx, pdf, xlsx, csv",
+        "items": { "type": "string", "format": "file" }
+      },
+      "previous": {
+        "type": "string",
+        "format": "file",
+        "title": "Прежняя версия ТЗ (необязательно)",
+        "description": "MD или DOCX, выданный этим агентом раньше: продолжим с него"
+      }
+    },
+    "required": ["task"]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "status": { "type": "string", "title": "Статус" },
+      "version": { "type": "string", "title": "Версия" },
+      "markdown": { "type": "string", "title": "ТЗ" },
+      "summary": { "type": "string", "title": "Краткое резюме для разработчика" },
+      "openQuestions": { "type": "string", "title": "Открытые вопросы и блокеры" },
+      "tzPdf": { "type": "string", "format": "file", "title": "ТЗ (PDF)" },
+      "tzDocx": { "type": "string", "format": "file", "title": "ТЗ (DOCX)" },
+      "tzMd": { "type": "string", "format": "file", "title": "ТЗ (Markdown)" },
+      "changelog": { "type": "string", "format": "file", "title": "История версий" }
+    }
+  },
+  "secrets": [
+    { "key": "TELEGRAM_BOT_TOKEN", "description": "Токен Telegram-бота от @BotFather (необязательно)" },
+    { "key": "TELEGRAM_ALLOWED_USERS", "description": "Кто может пользоваться ботом: @ники и/или числовые ID через запятую" }
+  ],
+  "limits": { "cpu": 0.5, "memoryMb": 1024, "runTimeoutSec": 7200 }
+}

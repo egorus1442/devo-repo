@@ -6,3 +6,8 @@ export { RagError } from './rag.js';
 export { ToolFetchError } from './tools.js';
 export { PollJobError, PollJobTimeoutError } from './pollJob.js';
 export type * from './types.js';
+export { CalculationError } from './compute.js';
+export { markdownBlocks, reportColors } from './documents/report.js';
+export { compactMarkdownBlocks, pdfSafeText } from './documents/compact.js';
+export type { DocumentSpec, Block } from './documents/document.js';
+export { createPdf } from './documents/pdf.js';

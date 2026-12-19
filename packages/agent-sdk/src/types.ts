@@ -23,6 +23,7 @@ export interface AgentToolsConfig {
 }
 
 export interface AgentManifest {
+  capabilities?: string[];
   schemaVersion: 1;
   slug: string;
   name: string;
@@ -137,6 +138,8 @@ export interface ChatOptions {
   model?: LlmModel;
   temperature?: number;
   maxTokens?: number;
+  /** Считать оборванную генерацию ошибкой, чтобы вызывающий код мог повторить запрос. */
+  requireComplete?: boolean;
   /** Просит модель вернуть JSON-объект (response_format: json_object). */
   json?: boolean;
   signal?: AbortSignal;
@@ -145,6 +148,7 @@ export interface ChatOptions {
 export type TableRow = Record<string, string | number | boolean | null>;
 
 export interface AgentFiles {
+  renderPdf?(definition: Record<string,unknown>): Promise<Buffer>;
   /** Читает файл из input/ (затем из output/) прогона. */
   read(name: string): Promise<Buffer>;
   /** Пишет файл в output/, возвращает имя файла — его можно вернуть из handler. */
@@ -319,11 +323,24 @@ export interface RunPythonResult {
   durationMs: number;
 }
 
-export interface AgentContext {
+/**
+ * Служебные файлы прогона (состояние агента между ходами). Лежат в `.state/` папки прогона,
+ * переживают перезапуск контейнера и не попадают в выдачу, в отличие от `ctx.files.write`.
+ */
+export interface AgentRunState {
+  /** Текст служебного файла или null, если его ещё нет. */
+  read(name: string): Promise<string | null>;
+  /** Записывает служебный файл атомарно (через временный файл). */
+  write(name: string, data: string): Promise<void>;
+}
+
+export interface AgentContext extends ReturnType<typeof import('./capabilities.js').createCapabilities> {
   runId: string;
   llm: AgentLlm;
   /** Поиск по документам прогона (RAG). */
   rag: AgentRag;
+  /** Служебные файлы прогона вне выдачи. */
+  state: AgentRunState;
   secrets: { get(key: string): string };
   files: AgentFiles;
   tools: AgentTools;

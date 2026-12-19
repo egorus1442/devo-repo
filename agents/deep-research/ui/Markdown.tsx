@@ -128,7 +128,7 @@ function Block({ block, index, inQuote }: { block: MdBlock; index: number; inQuo
 }
 
 /** Отчёт в Markdown: заголовок, выделенный короткий ответ, разделы, таблицы, диаграммы и список источников. */
-export function Markdown({ source }: { source: string }) {
+export function Markdown({ source, titleOverride }: { source: string; titleOverride?: string }) {
   const blocks = useMemo(() => parseMarkdown(source), [source]);
   const titleIdx = blocks.findIndex((b) => b.type === 'heading' && b.level === 1);
   const title = titleIdx >= 0 ? blocks[titleIdx] : null;
@@ -137,7 +137,7 @@ export function Markdown({ source }: { source: string }) {
     <Prose>
       {title?.type === 'heading' && (
         <h1>
-          <Inline nodes={title.content} />
+          {titleOverride ?? <Inline nodes={title.content} />}
         </h1>
       )}
       {body.map((block, i) => (

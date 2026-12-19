@@ -18,7 +18,8 @@ export interface TelegramSettings {
 
 export function telegramSettings(env: NodeJS.ProcessEnv = process.env): TelegramSettings {
   const token = env.TELEGRAM_BOT_TOKEN?.trim() || undefined;
-  const appUrl = env.OFFICE_PUBLIC_URL?.trim();
+  // Telegram принимает кнопки Mini App только с https: с http (локальный стенд) любое сообщение с кнопкой падает.
+  const appUrl = env.OFFICE_PUBLIC_URL?.trim().startsWith('https://') ? env.OFFICE_PUBLIC_URL.trim() : undefined;
   return {
     token,
     allowList: new AllowList(env.TELEGRAM_ALLOWED_USERS),

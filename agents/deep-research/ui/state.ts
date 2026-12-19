@@ -1,5 +1,17 @@
 import type { RunView } from '@office/office-ui';
 
+/** Старые прогоны содержали причину неполного отчёта только в тексте сводки. */
+export function reportWarning(run: RunView): string | null {
+  if (run.status !== 'done' || !run.output) return null;
+  const { reportStatus, summary } = run.output;
+  if (reportStatus === 'partial') return 'Частично';
+  if (reportStatus === 'empty') return 'Нет данных';
+  if (reportStatus || typeof summary !== 'string') return null;
+  if (summary.startsWith('Аналитическую часть подготовить не удалось')) return 'Частично';
+  if (/^(Поиск не выполнялся|Открытых данных по теме найти не удалось)/.test(summary)) return 'Нет данных';
+  return null;
+}
+
 /** Состояние экрана агента: открытый прогон, ошибка и номер «поколения» формы. */
 export interface ScreenState {
   run: RunView | null;

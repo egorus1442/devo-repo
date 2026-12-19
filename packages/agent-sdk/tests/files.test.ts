@@ -37,6 +37,14 @@ describe('ctx.files', () => {
     expect(text).toMatch(/A\s+B/);
   });
 
+  it('docx: _курсив_ без подчёркиваний, \\| внутри ячейки таблицы', async () => {
+    const ctx = createTestContext();
+    const name = await ctx.files.writeDocx('t.docx', '_Не заполнено_ и file_name_x\n\n| Вопрос | Раздел |\n| --- | --- |\n| A \\| B | C |');
+    const text = await ctx.files.readText(name);
+    expect(text).toContain('Не заполнено и file_name_x');
+    expect(text).toMatch(/A \| B\s+C/);
+  });
+
   it('write/read и защита имени файла', async () => {
     const ctx = createTestContext();
     await ctx.files.write('x.txt', 'abc');
@@ -72,7 +80,7 @@ describe('ctx.llm', () => {
       req.on('end', () => {
         seen = { auth: req.headers.authorization, url: req.url, body: JSON.parse(data) };
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ choices: [{ message: { content: 'ответ' } }] }));
+        res.end(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: 'ответ' } }] }));
       });
     });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
@@ -85,7 +93,11 @@ describe('ctx.llm', () => {
     expect(seen.body.model).toBe('default');
 
     await llm.chat([{ role: 'user', content: 'hi' }], { model: 'smart' });
+    await expect(llm.chat([{ role: 'user', content: 'hi' }], { model: 'smart', requireComplete: true }))
+      .rejects.toThrow('лимиту токенов');
     server.close();
+    expect(seen.body).not.toHaveProperty('max_tokens');
+    expect(seen.body).not.toHaveProperty('requireComplete');
     expect(seen.body.model).toBe('smart');
   });
 });

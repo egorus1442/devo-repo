@@ -164,6 +164,7 @@ async function parseRunRequest(
   req: http.IncomingMessage,
   inputDir: string,
   uploadedFiles?: string[],
+  maxFileBytes = MAX_FILE_BYTES,
 ): Promise<Record<string, unknown>> {
   const type = req.headers['content-type'] ?? '';
   if (type.startsWith('application/json')) {
@@ -184,7 +185,7 @@ async function parseRunRequest(
     const fields: Record<string, unknown> = {};
     const writes: Array<Promise<void>> = [];
     let failure: HttpError | null = null;
-    const bb = busboy({ headers: req.headers, limits: { fileSize: MAX_FILE_BYTES, files: 20, fields: 200 } });
+    const bb = busboy({ headers: req.headers, limits: { fileSize: maxFileBytes, files: 20, fields: 200 } });
 
     bb.on('field', (name, value) => {
       fields[name] = value;
@@ -202,7 +203,7 @@ async function parseRunRequest(
       const chunks: Buffer[] = [];
       stream.on('data', (c: Buffer) => chunks.push(c));
       stream.on('limit', () => {
-        failure = new HttpError(413, `Файл «${fileName}» больше ${MAX_FILE_BYTES / 1024 / 1024} МБ`);
+        failure = new HttpError(413, `Файл «${fileName}» больше ${maxFileBytes / 1024 / 1024} МБ`);
       });
       writes.push(
         new Promise<void>((done) => {
@@ -323,7 +324,9 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
   const manifest: AgentManifest = opts.manifest ?? loadManifest(opts.manifestPath);
   const dataDir = opts.dataDir ?? process.env.DATA_DIR ?? '/data';
   const uiDir = path.resolve(opts.uiDir ?? process.env.UI_DIR ?? 'ui/dist');
-  const timeoutSec = manifest.limits?.runTimeoutSec ?? DEFAULT_TIMEOUT_SEC;
+  const maxFileBytes = manifest.capabilities?.includes('audio') && manifest.slug !== 'meeting-notes-digest'
+    ? 512 * 1024 * 1024 : MAX_FILE_BYTES;
+  const timeoutSec = manifest.limits?.runTimeoutSec ?? (manifest.capabilities?.includes('audio') ? 14400 : DEFAULT_TIMEOUT_SEC);
   const store = new RunStore(dataDir);
   const waiters = new Map<string, PendingQuestionWaiter>();
   const redact = createSecretRedactor([...(manifest.secrets ?? []).map((s) => s.key), 'TELEGRAM_BOT_TOKEN']);
@@ -461,7 +464,7 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
     const run = store.create(parseUser(req.headers['x-office-user']));
     const inputDir = path.join(store.runDir(run.id), 'input');
     try {
-      const raw = await parseRunRequest(req, inputDir);
+      const raw = await parseRunRequest(req, inputDir, undefined, maxFileBytes);
       const input: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(raw)) {
         const coerced = coerce(value, manifest.input.properties[key]);
@@ -494,7 +497,7 @@ export async function startAgent(handler: AgentHandler, opts: StartOptions = {})
 
     const inputDir = path.join(store.runDir(run.id), 'input');
     const uploadedFiles: string[] = [];
-    const raw = await parseRunRequest(req, inputDir, uploadedFiles);
+    const raw = await parseRunRequest(req, inputDir, uploadedFiles, maxFileBytes);
     const reply = normalizeReplyPayload(raw, run.questions ?? [], uploadedFiles);
 
     const nextReplies = [...(run.replies ?? []), reply];

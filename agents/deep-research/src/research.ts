@@ -7,7 +7,7 @@ import { appendixSources, assembleReport, type ReportDoc } from './report/compos
 import { renderPdf } from './report/pdf';
 import type { SearchProvider } from './search/types';
 import { runSecretary } from './secretary';
-import { fallbackReport, writeReport, type WrittenReport } from './synthesis';
+import { fallbackReport, getNonSearchEvidence, writeReport, type WrittenReport } from './synthesis';
 import type { ResearchPlan, Source, TaskSpec } from './types';
 
 /** Всё, что зависит от среды: подменяется в тестах. */
@@ -131,6 +131,7 @@ export async function runResearch(
       spec,
       budget,
       searchRan,
+      searchConnected: deps.providers.length > 0,
     });
     written = result.report;
     if (result.failure) details.push(`Сведение выполнено упрощённо, без языковой модели: ${result.failure}.`);
@@ -144,9 +145,10 @@ export async function runResearch(
       evidence: state.evidence,
       spec,
       searchRan,
+      searchConnected: deps.providers.length > 0,
     });
   }
-  const hasCollectedData = state.facts.length > 0 || state.evidence.some((e) => e.kind !== 'search');
+  const hasCollectedData = state.facts.length > 0 || getNonSearchEvidence(state.evidence).length > 0;
   if (written.simplified && hasCollectedData) {
     notices.push('Сведение выполнено без языковой модели: факты сгруппированы по типам источников.');
   }
@@ -176,14 +178,17 @@ export async function runResearch(
 
   progress(95, 'Сохраняю PDF и Markdown');
   const files = await writeFiles(ctx, doc, new Date(deps.now()));
+  const reportStatus = !written.simplified ? 'complete' : hasCollectedData ? 'partial' : 'empty';
+  const label = reportStatus === 'complete' ? 'Готово' : reportStatus === 'partial' ? 'Частичный отчёт' : 'Нет данных';
   log(
-    `Готово. Вопросов: ${plan.questions.length} · отправлено: ${sentEntries.length} · сервисов: ${deps.providers.length} · источников: найдено ${sources.length}, прочитано ${state.pagesRead}, в отчёте ${doc.sources.length} · время: ${formatDuration(budget.elapsed())}`,
+    `${label}. Вопросов: ${plan.questions.length} · отправлено: ${sentEntries.length} · сервисов: ${deps.providers.length} · источников: найдено ${sources.length}, прочитано ${state.pagesRead}, в отчёте ${doc.sources.length} · время: ${formatDuration(budget.elapsed())}`,
   );
-  progress(100, 'Готово');
+  progress(100, label);
 
   const summary = [doc.lead, ...dedupe(notices).filter((n) => !doc.lead.includes(n))].filter(Boolean).join('\n');
   return redactor.deep({
     ...files,
+    reportStatus,
     title: doc.title,
     summary,
     markdown: doc.markdown,
@@ -207,7 +212,7 @@ async function writeFiles(ctx: AgentContext, doc: ReportDoc, date: Date): Promis
   const out: Record<string, string> = {};
   out.reportMd = await ctx.files.write('report.md', doc.markdown);
   try {
-    out.reportPdf = await ctx.files.write('report.pdf', await renderPdf(doc.markdown, { title: doc.title, date }));
+    out.reportPdf = await ctx.files.write('report.pdf', await renderPdf(doc.markdown, { title: doc.title, date }, ctx.files.renderPdf));
   } catch (err) {
     ctx.log(`PDF не сформирован: ${String((err as Error)?.message ?? err).slice(0, 200)}`);
   }

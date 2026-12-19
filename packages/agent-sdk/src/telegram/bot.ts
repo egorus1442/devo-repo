@@ -21,6 +21,7 @@ import {
   answeredView,
   buildForm,
   deniedView,
+  DOC_EXTS,
   draftView,
   failedView,
   fieldPromptView,
@@ -32,6 +33,7 @@ import {
   questionView,
   resultParts,
   resultView,
+  sortDocuments,
   startView,
   startedView,
   type FormModel,
@@ -42,6 +44,7 @@ const LONG_POLL_SEC = 50;
 const WATCH_INTERVAL_MS = 2500;
 /** Telegram ограничивает частоту правок; прогресс чаще раза в 3 с обновлять незачем. */
 const PROGRESS_EDIT_MS = 3000;
+const TYPING_MS = 4500;
 /** Альбом приходит пачкой сообщений: карточку перерисовываем один раз после паузы. */
 const DRAFT_DEBOUNCE_MS = 900;
 
@@ -434,13 +437,15 @@ export class TelegramChannel {
 
     if (run.status === 'queued' || run.status === 'running') {
       await this.showProgress(watch, run);
+      await this.typing(watch);
       return;
     }
     if (run.status === 'needs_input') {
       if (!chat || chat.questions) return;
-      await this.showProgress(watch, run, false, true);
+      await this.clearProgress(watch);
+      await this.sendNewDocuments(watch, run);
       chat.questions = { runId: run.id, index: 0, answers: {}, files: [] };
-      chat.questions.messageId = (await this.send(chat.chatId, questionView(run, chat.questions))).message_id;
+      chat.questions.messageId = (await this.send(chat.chatId, questionView(run, chat.questions, this.opts.appUrl))).message_id;
       this.state.save();
       return;
     }
@@ -452,13 +457,15 @@ export class TelegramChannel {
     else await this.send(watch.chatId, failedView(run));
   }
 
-  private async showProgress(watch: RunWatch, run: RunView, fresh = false, force = false): Promise<void> {
+  private async showProgress(watch: RunWatch, run: RunView, fresh = false): Promise<void> {
+    // На паузе статус не нужен: следующий опрос пришлёт карточку вопроса.
+    if (run.status === 'needs_input') return;
     const view = progressView(run);
     if (fresh || !watch.progressId) {
       watch.progressId = (await this.send(watch.chatId, view)).message_id;
     } else {
       if (view.html === watch.lastShown) return;
-      if (!force && Date.now() - (watch.lastEditAt ?? 0) < PROGRESS_EDIT_MS) return;
+      if (Date.now() - (watch.lastEditAt ?? 0) < PROGRESS_EDIT_MS) return;
       try {
         await this.api.editMessage(watch.chatId, watch.progressId, view.html);
       } catch (err) {
@@ -469,6 +476,35 @@ export class TelegramChannel {
     watch.lastShown = view.html;
     watch.lastEditAt = Date.now();
     this.state.save();
+  }
+
+  /** Статус «Работаю» временный: перед вопросом он удаляется, чтобы в чате оставался только диалог. */
+  private async clearProgress(watch: RunWatch): Promise<void> {
+    if (!watch.progressId) return;
+    await this.api.call('deleteMessage', { chat_id: watch.chatId, message_id: watch.progressId }).catch(() => undefined);
+    watch.progressId = undefined;
+    watch.lastShown = undefined;
+  }
+
+  /** «Печатает…» в шапке чата, пока агент думает. Telegram гасит его через 5 с. */
+  private async typing(watch: RunWatch): Promise<void> {
+    if (Date.now() - (watch.lastTypingAt ?? 0) < TYPING_MS) return;
+    watch.lastTypingAt = Date.now();
+    await this.api.sendChatAction(watch.chatId, 'typing');
+  }
+
+  /** Новый документ, выложенный до паузы (например, черновик на проверку), приходит перед вопросом: PDF и его DOCX/MD с тем же именем. */
+  private async sendNewDocuments(watch: RunWatch, run: RunView): Promise<void> {
+    const sent = (watch.sentFiles ??= []);
+    const stem = (f: string) => f.slice(0, f.length - path.extname(f).length);
+    const pdfs = run.files.filter((f) => path.extname(f).toLowerCase() === '.pdf' && !sent.includes(f));
+    const fresh = sortDocuments(run.files.filter((f) => !sent.includes(f) && DOC_EXTS.includes(path.extname(f).toLowerCase()) && pdfs.some((p) => stem(p) === stem(f))));
+    for (const name of fresh) {
+      await this.api.sendChatAction(watch.chatId, 'upload_document');
+      await this.api.sendDocument(watch.chatId, { name, data: await this.client.file(run.id, name), mime: MIME[path.extname(name).toLowerCase()] });
+      sent.push(name);
+      this.state.save();
+    }
   }
 
   // ---------- уточнения ----------
@@ -486,9 +522,17 @@ export class TelegramChannel {
     if (session.messageId) await this.api.editMessage(chat.chatId, session.messageId, answeredView(question, value).html);
     session.index += 1;
     if (session.index < questions.length) {
-      session.messageId = (await this.send(chat.chatId, questionView(run, session))).message_id;
+      session.messageId = (await this.send(chat.chatId, questionView(run, session, this.opts.appUrl))).message_id;
     } else {
-      await this.submitAnswers(chat, false);
+      try {
+        await this.submitAnswers(chat, false);
+      } catch (err) {
+        session.index -= 1;
+        const view = questionView(run, session, this.opts.appUrl);
+        if (session.messageId) await this.api.editMessage(chat.chatId, session.messageId, view.html, view.keyboard).catch(() => undefined);
+        this.log(`ответ не отправлен: ${(err as Error).message}`);
+        await this.send(chat.chatId, { html: '⚠️ Не удалось отправить ответ: сервис временно недоступен. Ответьте ещё раз через минуту.' });
+      }
     }
   }
 
@@ -497,8 +541,9 @@ export class TelegramChannel {
     await this.client.reply(session.runId, { answers: skipped ? {} : session.answers, skipped, files: session.files });
     for (const file of session.files) rmSync(file.path, { force: true });
     chat.questions = undefined;
-    await this.send(chat.chatId, { html: skipped ? '👌 Продолжаю с тем, что есть.' : '👌 Спасибо, продолжаю.' });
     const watch = this.state.watch(session.runId, chat.chatId);
+    watch.lastTypingAt = 0;
+    await this.typing(watch);
     await this.showProgress(watch, await this.client.run(session.runId), true);
   }
 

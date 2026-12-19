@@ -56,6 +56,8 @@ export interface RunView {
   questions?: RunQuestion[];
   questionPrompt?: string | null;
   answers?: Record<string, string>;
+  /** Входные данные запуска (файлы — именами). */
+  input?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
 }

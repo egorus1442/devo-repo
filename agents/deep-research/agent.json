@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "capabilities": ["llm", "documents.read", "documents.pdf", "compute", "web"],
   "slug": "deep-research",
   "name": "Глубокий рисёрч",
   "description": "Уточняет недостающие вводные, разбирает вложения и снимки, выдвигает и проверяет версии по открытым и специальным источникам, пишет понятный отчёт со схемами и графиками — на странице и в PDF",
@@ -43,6 +44,7 @@
       "reportPdf": { "type": "string", "format": "file", "title": "Отчёт (PDF)" },
       "reportMd": { "type": "string", "format": "file", "title": "Отчёт (Markdown)" },
       "title": { "type": "string", "title": "Заголовок" },
+      "reportStatus": { "type": "string", "title": "Статус отчёта" },
       "summary": { "type": "string", "title": "Коротко" },
       "markdown": { "type": "string", "title": "Отчёт" }
     }

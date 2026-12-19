@@ -166,7 +166,7 @@ export async function requestPlan(
       { role: 'system', content: system },
       { role: 'user', content: userContent },
     ],
-    { model: 'smart', temperature: 0.4, maxTokens: 4000, signal: budget.signalFor(PLAN_LIMIT_MS) },
+    { model: 'smart', temperature: 0.4, signal: budget.signalFor(PLAN_LIMIT_MS) },
   );
   if (!result.ok) return { raw: null, failure: result.reason };
   const raw = parseRawPlan(result.value);

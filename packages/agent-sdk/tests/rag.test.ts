@@ -14,6 +14,7 @@ interface Seen {
   method?: string;
   url?: string;
   auth?: string;
+  contentType?: string;
   body?: any;
 }
 
@@ -34,6 +35,7 @@ async function startServer(
         method: req.method,
         url: req.url,
         auth: req.headers.authorization,
+        contentType: req.headers['content-type'],
         body: data ? JSON.parse(data) : undefined,
       };
       seen.push(entry);
@@ -120,6 +122,7 @@ describe('ctx.rag: клиент платформы', () => {
       'DELETE /internal/rag/runs/run%2F1',
     ]);
     expect(srv.seen.every((s) => s.auth === 'Bearer tok-123456')).toBe(true);
+    expect(srv.seen.map((s) => s.contentType)).toEqual(['application/json', 'application/json', undefined, undefined, undefined]);
     expect(srv.seen[0]!.body).toEqual({ title: 'T', text: 'Текст', meta: { k: 1 } });
     expect(srv.seen[1]!.body).toEqual({ query: 'текст', k: 3, docIds: ['a/б'] });
     expect(warnings).toEqual([]);

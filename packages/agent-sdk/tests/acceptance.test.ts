@@ -12,9 +12,9 @@ function definition(handler: AgentHandler): AgentDefinition {
   return { handler, start: (opts) => startAgent(handler, opts) };
 }
 
-function makeAgentDir(example: { case: object; input?: Record<string, string>; expected?: Record<string, string> }): string {
+function makeAgentDir(example: { case: object; input?: Record<string, string>; expected?: Record<string, string>; manifest?: object }): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'office-acc-'));
-  writeFileSync(path.join(dir, 'agent.json'), JSON.stringify(baseManifest));
+  writeFileSync(path.join(dir, 'agent.json'), JSON.stringify(example.manifest ?? baseManifest));
   const ex = path.join(dir, 'requirements', 'examples', '01-case');
   mkdirSync(path.join(ex, 'input'), { recursive: true });
   mkdirSync(path.join(ex, 'expected'), { recursive: true });
@@ -63,6 +63,31 @@ describe('runAcceptance', () => {
     });
     const report = await runAcceptance(dir, echo);
     expect(report).toEqual({ passed: true, cases: [{ id: '01-case', passed: true, reason: expect.any(String) }] });
+  });
+
+  it('fields: файлы из массива в input.json уходят в поле-массив файлов, а не в одиночное файловое поле', async () => {
+    const manifest = {
+      ...baseManifest,
+      input: {
+        type: 'object',
+        properties: {
+          text: { type: 'string' },
+          materials: { type: 'array', items: { type: 'string', format: 'file' } },
+          previous: { type: 'string', format: 'file' },
+        },
+      },
+    };
+    const reader = definition(async (input, ctx) => {
+      const texts = await Promise.all((input.materials as string[]).map((n) => ctx.files.readText(n)));
+      return { result: `${texts.join('+')}|${input.previous ?? 'нет'}` };
+    });
+    const dir = makeAgentDir({
+      manifest,
+      case: { compare: 'fields', fields: ['result'] },
+      input: { 'input.json': '{"text":"x","materials":["a.txt","b.txt"]}', 'a.txt': 'A', 'b.txt': 'B' },
+      expected: { 'output.json': '{"result":"A+B|нет"}' },
+    });
+    expect((await runAcceptance(dir, reader)).passed).toBe(true);
   });
 
   it('exact: сравнивает выходной файл', async () => {

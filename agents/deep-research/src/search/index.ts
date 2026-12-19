@@ -1,5 +1,5 @@
 import type { AgentContext } from '@office/agent-sdk';
-import { createTavilyProvider } from './tavily';
+import { createTavilyProvider } from '@office/agent-sdk/tavily';
 import type { SearchProvider } from './types';
 
 export interface ProvidersResult {

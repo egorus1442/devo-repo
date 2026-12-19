@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "capabilities": ["llm", "documents.docx"],
   "slug": "excel-summary",
   "name": "Сводка по отделам",
   "description": "Из выгрузки Excel или CSV считает суммы и количество операций по отделам и собирает отчёт в docx",

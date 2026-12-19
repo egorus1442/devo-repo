@@ -15,8 +15,6 @@
   "dependencies": {
     "@office/agent-sdk": "*",
     "@office/office-ui": "*",
-    "@tavily/core": "^1.1.0",
-    "pdfmake": "^0.3.15",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "sharp": "^0.34.5"

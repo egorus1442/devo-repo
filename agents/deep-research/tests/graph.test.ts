@@ -24,6 +24,36 @@ function makeSpec(topic = INVESTIGATION_TOPIC): TaskSpec {
 }
 
 describe('runInvestigationGraph', () => {
+  it.each([
+    ['оборванный JSON', '{"action":"call_tools","hypotheses":[{"title":"test', 2],
+    ['раннее завершение', '{"action":"write_report"}', 1],
+    ['пустые команды', '{"action":"call_tools","calls":[]}', 1],
+  ] as const)('первичный поиск запускается один раз, если диспетчер вернул %s', async (_case, answer, expectedAttempts) => {
+    const ctx = testContext();
+    const calls: ProviderCall[] = [];
+    const llm = fakeLlm();
+    const chat = llm.chat.bind(llm);
+    let attempts = 0;
+    llm.chat = async (messages, options) => {
+      if (String(messages[0]?.content).includes('Главный агент-диспетчер')) {
+        attempts++;
+        return answer;
+      }
+      return chat(messages, options);
+    };
+    const deps = makeDeps({ llm, providers: [fakeProvider('Tavily', calls)] });
+    const spec = makeSpec('Форматы электронных книг для библиотек');
+    const state = await runInvestigationGraph({
+      spec, ctx, deps, tools: [deepSearchTool], reflection: { maxWaves: 1 },
+      settings: normalizeInput({ topic: spec.objective, depth: 'brief' }),
+      budget: createBudget(deps.now, ctx.signal), progress: () => {}, log: () => {},
+    });
+    expect(attempts).toBe(expectedAttempts);
+    expect(state.toolHistory.map((entry) => entry.tool)).toEqual(['deep_search']);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(state.facts.length).toBeGreaterThan(0);
+  });
+
   it('выполняет многошаговый цикл: параллельный broad + calc -> targeted -> два STOP Рефлексии', async () => {
     const ctx = testContext();
     const calls: ProviderCall[] = [];

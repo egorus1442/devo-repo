@@ -38,6 +38,9 @@ export interface RunWatch {
   progressId?: number;
   lastShown?: string;
   lastEditAt?: number;
+  lastTypingAt?: number;
+  /** PDF, уже присланные в чат на паузах (черновики): повторно не шлём. */
+  sentFiles?: string[];
 }
 
 interface Snapshot {

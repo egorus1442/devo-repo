@@ -1,3 +1,4 @@
+packages/agent-sdk/models/
 node_modules/
 dist/
 .env.local

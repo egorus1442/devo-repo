@@ -121,7 +121,6 @@ export async function requestReflection(args: {
   const res = await chatJson(llm, buildReflectionMessages(args), {
     model: 'smart',
     temperature: 0.2,
-    maxTokens: 2500,
     retries: 1,
     signal: budget.signalFor(limitMs),
   });

@@ -2,7 +2,7 @@ import { createTestContext } from '@office/agent-sdk/testing';
 import { describe, expect, it } from 'vitest';
 import { normalizeInput } from '../src/input';
 import { finalizePlan } from '../src/plan';
-import { appendixSources, assembleReport, leadOf, sanitizeReport, stripCitations } from '../src/report/compose';
+import { appendixSources, assembleReport, fallbackBody, leadOf, sanitizeReport, stripCitations } from '../src/report/compose';
 import { diagramFromCode, parseDiagram } from '../src/report/diagrams';
 import { parseInline, parseMarkdown } from '../src/report/markdown';
 import { renderPdf } from '../src/report/pdf';
@@ -143,6 +143,24 @@ describe('чистка отчёта модели', () => {
 });
 
 describe('PDF из Markdown', () => {
+  it('сохраняет длинный заголовок целиком в Markdown, PDF и при сбое модели', async () => {
+    const title = 'Сравнение электронных библиотек разных стран и форматов изданий для чтения на мобильных устройствах, ' +
+      'особенности каталогизации и долгосрочного хранения редких книг';
+    const clean = sanitizeReport('# ' + title + '\n\nТекст', [], 'Запасной');
+    expect(clean.title).toBe(title);
+    expect(sanitizeReport('Текст', [], title).title).toBe(title);
+    const doc = assembleReport({ title: clean.title, body: clean.body, notices: [], sources: [] });
+    expect(doc.markdown).toContain('# ' + title);
+    const ctx = createTestContext();
+    await ctx.files.write('long.pdf', await renderPdf(doc.markdown, { title, date: new Date() }));
+    expect((await ctx.files.readText('long.pdf')).replace(/\s/g, '')).toContain(title.replace(/\s/g, ''));
+  });
+
+  it('различает пропущенный поиск и отсутствие подключения', () => {
+    const { body } = fallbackBody({ sources: [], facts: [], hypotheses: [], assumptions: [], reason: 'no-search', searchConnected: true });
+    expect(body).not.toContain('не подключён');
+  });
+
   it('содержит заголовок, текст, таблицу, ссылки и список источников; диаграммы не ломают рендер', async () => {
     const list = sources(3);
     const clean = sanitizeReport(synthMarkdown(promptFor(list)), list, 'Запасной');

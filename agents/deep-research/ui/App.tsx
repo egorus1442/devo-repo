@@ -12,6 +12,7 @@ import {
   isEmbedded,
   isTelegramApp,
   Orb,
+  Badge,
   RunHistory,
   type RunReplyPayload,
   type RunView,
@@ -19,7 +20,7 @@ import {
 } from '@office/office-ui';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { ResultPanel } from './ResultPanel';
-import { initialState, isActive, isNeedsInput, screenReducer } from './state';
+import { initialState, isActive, isNeedsInput, reportWarning, screenReducer } from './state';
 
 const POLL_MS = 1000;
 const HISTORY_POLL_MS = 3000;
@@ -209,7 +210,15 @@ export function App() {
 
       <aside className="flex flex-col gap-3">
         <Eyebrow className="px-4">История</Eyebrow>
-        <RunHistory runs={history} activeId={run?.id} onSelect={select} />
+        <RunHistory
+          runs={history}
+          activeId={run?.id}
+          onSelect={select}
+          renderStatus={(item) => {
+            const warning = reportWarning(item);
+            return warning ? <Badge tone="attention">{warning}</Badge> : null;
+          }}
+        />
       </aside>
     </main>
   );

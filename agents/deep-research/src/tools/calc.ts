@@ -1,5 +1,5 @@
-import type { ChatMessage, TableRow } from '@office/agent-sdk';
-import { asString, chatJson } from '../llmJson';
+import { CalculationError } from '@office/agent-sdk';
+import { asString } from '../llmJson';
 import type { TaskSpec } from '../types';
 import type { EvidenceItem, InvestigationState, ToolCallResult, ToolExecutionContext, ToolModule } from './types';
 
@@ -14,21 +14,8 @@ export type CleanCalcArgs = {
 };
 
 const MAX_TASK_LEN = 900;
-const MAX_TABLE_ROWS = 50_000;
-const PYTHON_TIMEOUT_MS = 20_000;
 const URL_RE = /https?:\/\/\S+|www\.\S+/gi;
 const HYPOTHESIS_ID_RE = /^H[1-9]$/;
-
-const CALC_SYSTEM_PROMPT = [
-  'Ты — инженер-вычислитель модуля точных расчётов Python.',
-  'Напиши самодостаточный скрипт Python 3 для точного расчёта по математической постановке.',
-  'Правила скрипта:',
-  '1. Входные данные уже загружены в глобальный словарь INPUT: параметры в INPUT.get("parameters", {}), строки таблицы (если передана) в INPUT.get("tableRows", []).',
-  '2. Используй стандартные модули math, statistics, decimal, fractions. Библиотеки numpy и scipy подключай ТОЛЬКО через try/except ImportError с чистым Python-фолбэком.',
-  '3. Не используй сеть, внешние файлы, subprocess и input().',
-  '4. Запиши итоговый JSON-сериализуемый словарь с ключевыми числами и единицами измерения в глобальную переменную RESULT = { ... } (числа приводи к float/int).',
-  'Верни строго JSON: {"title": "Краткое название расчёта", "code": "полный Python-код"}.',
-].join('\n');
 
 function stripUrls(text: string, maxLen: number): string {
   return text.replace(URL_RE, '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
@@ -62,13 +49,6 @@ function sanitizeParameters(raw: unknown): Record<string, CalcParamValue> {
   return out;
 }
 
-function cleanPythonCode(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  const trimmed = raw.trim();
-  const fenced = /^```(?:python|py)?\s*\n([\s\S]*?)\n```$/i.exec(trimmed);
-  return (fenced ? fenced[1]! : trimmed).trim();
-}
-
 function summarizeResultData(data: Record<string, unknown>): string {
   const parts: string[] = [];
   for (const [k, v] of Object.entries(data)) {
@@ -85,34 +65,6 @@ function summarizeResultData(data: Record<string, unknown>): string {
   return (parts.join('; ') || JSON.stringify(data)).slice(0, 480);
 }
 
-
-function buildCalcMessages(
-  args: CleanCalcArgs,
-  tableInfo?: { columns: string[]; total: number; sample: TableRow[] },
-  prevError?: { code: string; stderr: string },
-): ChatMessage[] {
-  const lines = [
-    `Математическая задача: ${args.task}`,
-    `Параметры INPUT["parameters"]: ${JSON.stringify(args.parameters)}`,
-  ];
-  if (tableInfo) {
-    lines.push(
-      `Таблица INPUT["tableRows"]: всего строк ${tableInfo.total}, колонки ${JSON.stringify(tableInfo.columns)}.`,
-      `Пример первых строк: ${JSON.stringify(tableInfo.sample)}`,
-    );
-  }
-  if (prevError) {
-    lines.push(
-      'Предыдущая версия скрипта завершилась ошибкой. Исправь код и верни рабочий JSON {"title", "code"}.',
-      `Код с ошибкой:\n${prevError.code.slice(0, 3_000)}`,
-      `Ошибка Python (stderr):\n${prevError.stderr.slice(0, 1_500)}`,
-    );
-  }
-  return [
-    { role: 'system', content: CALC_SYSTEM_PROMPT },
-    { role: 'user', content: lines.join('\n') },
-  ];
-}
 
 export const calcTool: ToolModule<Record<string, unknown>, CleanCalcArgs> = {
   id: 'calc',
@@ -144,62 +96,22 @@ export const calcTool: ToolModule<Record<string, unknown>, CleanCalcArgs> = {
       return { status: 'empty', summary: 'Не задана математическая постановка для расчёта', evidence: [] };
     }
 
-    let tableRows: TableRow[] | undefined;
-    let tableInfo: { columns: string[]; total: number; sample: TableRow[] } | undefined;
-    if (cleanArgs.tableAttachment) {
-      try {
-        const full = await toolCtx.ctx.files.readTable(cleanArgs.tableAttachment);
-        tableRows = full.slice(0, MAX_TABLE_ROWS);
-        const colSet = new Set<string>();
-        for (const r of tableRows.slice(0, 20)) for (const k of Object.keys(r)) colSet.add(k);
-        tableInfo = { columns: [...colSet], total: tableRows.length, sample: tableRows.slice(0, 5) };
-      } catch (err) {
-        return { status: 'error', summary: `Не удалось прочитать таблицу ${cleanArgs.tableAttachment}`, evidence: [], notes: [String(err)] };
-      }
-    }
-
-    const gen1 = await chatJson(toolCtx.deps.llm, buildCalcMessages(cleanArgs, tableInfo), {
-      model: 'smart',
-      temperature: 0.1,
-      maxTokens: 2_200,
-      signal: toolCtx.signal,
-    });
-    if (!gen1.ok) return { status: 'error', summary: `Сбой генерации скрипта: ${gen1.reason}`, evidence: [] };
-
-    let title = stripUrls(asString(gen1.value.title, 160), 160) || 'Инженерный расчёт';
-    let code = cleanPythonCode(gen1.value.code);
-    if (!code) return { status: 'error', summary: 'Модель вернула пустой Python-скрипт', evidence: [] };
-
-    const pyInput: Record<string, unknown> = { parameters: cleanArgs.parameters, ...(tableRows ? { tableRows } : {}) };
-    let pyRes = await toolCtx.ctx.tools.runPython({ code, input: pyInput, timeoutMs: PYTHON_TIMEOUT_MS, signal: toolCtx.signal });
-
-    if ((!pyRes.ok || pyRes.result === undefined) && !toolCtx.signal.aborted) {
-      const errText = pyRes.stderr.trim() || 'Скрипт не записал итоговый словарь в переменную RESULT';
-      const gen2 = await chatJson(toolCtx.deps.llm, buildCalcMessages(cleanArgs, tableInfo, { code, stderr: errText }), {
-        model: 'smart',
-        temperature: 0.1,
-        maxTokens: 2_200,
+    let result;
+    try {
+      result = await toolCtx.ctx.compute.calculate(cleanArgs, {
+        llm: toolCtx.deps.llm,
         signal: toolCtx.signal,
+        maxTokens: null,
+        requireComplete: true,
       });
-      if (gen2.ok) {
-        const nextCode = cleanPythonCode(gen2.value.code);
-        if (nextCode) {
-          title = stripUrls(asString(gen2.value.title, 160), 160) || title;
-          code = nextCode;
-          pyRes = await toolCtx.ctx.tools.runPython({ code, input: pyInput, timeoutMs: PYTHON_TIMEOUT_MS, signal: toolCtx.signal });
-        }
-      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return {
+        status: error instanceof CalculationError && error.timedOut ? 'timeout' : 'error',
+        summary: reason, evidence: [], notes: [reason],
+      };
     }
-
-    if (!pyRes.ok || pyRes.result === undefined) {
-      const reason = (pyRes.stderr.trim() || 'нет результата RESULT').slice(0, 240);
-      return { status: pyRes.timedOut ? 'timeout' : 'error', summary: `Ошибка расчёта Python: ${reason}`, evidence: [], notes: [reason] };
-    }
-
-    const data: Record<string, unknown> =
-      pyRes.result && typeof pyRes.result === 'object' && !Array.isArray(pyRes.result)
-        ? (pyRes.result as Record<string, unknown>)
-        : { result: pyRes.result };
+    const { data, title } = result;
     const id = toolCtx.nextEvidenceId('C');
     const summary = summarizeResultData(data);
     const item: EvidenceItem = {

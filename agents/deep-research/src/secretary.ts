@@ -202,7 +202,9 @@ function parseQuestions(raw: unknown): AgentQuestion[] {
 
 export function parseSecretaryResponse(value: Record<string, unknown>, fallbackTopic: string): RawSecretaryResponse {
   const mode: ResearchMode = value.mode === 'investigation' ? 'investigation' : 'overview';
-  const objective = asString(value.objective, 500) || fallbackTopic;
+  const objective = typeof value.objective === 'string' && value.objective.trim()
+    ? value.objective.replace(/\s+/g, ' ').trim()
+    : fallbackTopic;
   const knownFacts = asStringArray(value.knownFacts, 12, 300);
   const attachmentSummaries = (Array.isArray(value.attachmentSummaries) ? value.attachmentSummaries : [])
     .map((item) => {
@@ -306,7 +308,7 @@ async function summarizeReplyImages(
       { role: 'system', content: 'Ты — Секретарь аналитического агента. Извлеки сухие факты со снимков в JSON.' },
       { role: 'user', content: parts },
     ],
-    { model: 'smart', temperature: 0.1, maxTokens: 1200, signal: budget.signalFor(SECRETARY_LIMIT_MS) },
+    { model: 'smart', temperature: 0.1, signal: budget.signalFor(SECRETARY_LIMIT_MS) },
   );
   if (!res.ok || !Array.isArray(res.value.attachmentSummaries)) return [];
   return res.value.attachmentSummaries
@@ -362,7 +364,6 @@ export async function runSecretary(args: {
   const response = await chatJson(llm, messages, {
     model: 'smart',
     temperature: 0.2,
-    maxTokens: 2000,
     signal: budget.signalFor(SECRETARY_LIMIT_MS),
   });
 

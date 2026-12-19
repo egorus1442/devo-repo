@@ -1,5 +1,7 @@
 **/node_modules
 **/dist
+packages/agent-sdk/models
+agents/meeting-notes-digest/models
 **/.data
 **/.office-cache
 **/.env.local

@@ -7,6 +7,10 @@
   "required": ["schemaVersion", "slug", "name", "description", "input", "output"],
   "properties": {
     "$schema": { "type": "string" },
+    "capabilities": {
+      "type": "array", "uniqueItems": true,
+      "items": { "enum": ["llm", "embeddings", "rag", "documents.read", "documents.pdf", "documents.docx", "ocr", "audio", "compute", "web"] }
+    },
     "schemaVersion": { "const": 1 },
     "slug": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,47}$" },
     "name": { "type": "string", "minLength": 1, "maxLength": 120 },

@@ -13,13 +13,23 @@ import {
 
 function inlineRuns(text: string): TextRun[] {
   return text
-    .split(/(\*\*[^*]+\*\*)/g)
+    .split(/(\*\*[^*]+\*\*|(?<![\p{L}\d_])_[^_\n]+_(?![\p{L}\d_]))/gu)
     .filter((part) => part !== '')
-    .map((part) =>
-      part.startsWith('**') && part.endsWith('**') && part.length > 4
-        ? new TextRun({ text: part.slice(2, -2), bold: true })
-        : new TextRun({ text: part }),
-    );
+    .map((part) => {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) return new TextRun({ text: part.slice(2, -2), bold: true });
+      if (/^_[^_]+_$/.test(part)) return new TextRun({ text: part.slice(1, -1), italics: true });
+      return new TextRun({ text: part });
+    });
+}
+
+/** Ячейки строки таблицы: `\|` — символ внутри ячейки, а не граница. */
+function tableCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/(?<!\\)\|$/, '')
+    .split(/(?<!\\)\|/)
+    .map((c) => c.replace(/\\\|/g, '|').trim());
 }
 
 const HEADINGS = [HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3] as const;
@@ -27,7 +37,7 @@ const HEADINGS = [HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.H
 function buildTable(lines: string[]): Table {
   const rows = lines
     .filter((l) => !/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(l))
-    .map((l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim()));
+    .map(tableCells);
   return new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
     rows: rows.map(

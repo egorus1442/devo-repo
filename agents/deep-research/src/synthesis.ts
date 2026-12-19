@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { AgentLlm } from '@office/agent-sdk';
 import { buildMultimodalUserContent, formatAttachmentsForPrompt } from './attachments';
 import { type Budget, SYNTH_MAX_MS, SYNTH_RESERVE_MS } from './budget';
@@ -21,11 +22,9 @@ export interface WrittenReport {
 
 const MAX_FACTS_IN_PROMPT = 170;
 const MAX_FACT_CHARS = 320;
-/** Повтор: минимальный запас времени, размер входа и ответа. */
+/** Повтор: минимальный запас времени и размер входа. */
 const RETRY_MIN_MS = 30_000;
 const RETRY_MAX_FACTS = 80;
-const FIRST_MAX_TOKENS = 7000;
-const RETRY_MAX_TOKENS = 4500;
 
 const LENGTH: Record<RunSettings['detail'], string> = {
   brief: 'Объём: коротко — примерно 300–600 слов, 2–4 раздела.',
@@ -38,7 +37,7 @@ const CHART_EXAMPLE =
 const FLOW_EXAMPLE =
   '```flow\n{"title":"…","direction":"TB","nodes":[{"id":"in","label":"Приём задачи"},{"id":"orc","label":"Оркестратор"}],"edges":[{"from":"in","to":"orc","label":"ТЗ"}]}\n```';
 
-function getNonSearchEvidence(evidence?: EvidenceItem[]): EvidenceItem[] {
+export function getNonSearchEvidence(evidence?: EvidenceItem[]): EvidenceItem[] {
   return (evidence ?? []).filter(
     (e) => (e.kind !== 'search' || /^[CE]\d+/i.test(e.id)) && (Boolean(e.summary.trim()) || Boolean(e.data)),
   );
@@ -69,7 +68,7 @@ export function buildPrompt(args: {
     'Никакого фиксированного шаблона. Не используй заголовки «Краткая сводка», «Главные выводы», «Что нашлось», «Разделы отчёта», «Допущения», «Методика», «Где искали», «Источники» — список источников добавит система.',
     '',
     'Структура:',
-    '1. Первая строка — `# Заголовок`: короткий и человеческий (до 80 символов), о сути, без слов «Исследование:» и без пересказа запроса целиком.',
+    '1. Первая строка — `# Заголовок`: краткий и законченный по смыслу, о сути, без слов «Исследование:» и без пересказа запроса целиком.',
     '2. Сразу после него — выделенный блок `> ` из 2–4 предложений: прямой ответ на запрос или главный вывод. Конкретно, без вступлений.',
     '3. Дальше — разделы `##` (и при необходимости `###`) с понятными заголовками по смыслу.',
     '',
@@ -153,7 +152,7 @@ export function buildPrompt(args: {
 }
 
 function fallbackTitle(settings: RunSettings, spec?: TaskSpec): string {
-  return spec?.objective || settings.topic;
+  return (spec?.objective || settings.topic).replace(/\s+/g, ' ').trim();
 }
 
 /** Отчёт без модели (или когда фактов нет вовсе). */
@@ -165,6 +164,7 @@ export function fallbackReport(args: {
   evidence?: EvidenceItem[];
   spec?: TaskSpec;
   searchRan: boolean;
+  searchConnected?: boolean;
 }): WrittenReport {
   const nonSearch = getNonSearchEvidence(args.evidence);
   const hasData = args.facts.length > 0 || nonSearch.length > 0;
@@ -176,6 +176,7 @@ export function fallbackReport(args: {
     assumptions: args.plan.assumptions,
     evidence: args.evidence,
     reason,
+    searchConnected: args.searchConnected,
   });
   const clean = sanitizeReport(`# ${fallbackTitle(args.settings, args.spec)}\n\n${body}`, args.sources, fallbackTitle(args.settings, args.spec));
   return { title: clean.title, body: clean.body, linked: clean.linked, basis, simplified: true };
@@ -192,7 +193,7 @@ async function attempt(
     spec?: TaskSpec;
     budget: Budget;
   },
-  opts: { maxFacts: number; maxTokens: number; limit: number },
+  opts: { maxFacts: number; limit: number },
 ): Promise<{ report?: WrittenReport; failure?: string }> {
   const { system, user, basis } = buildPrompt({ ...args, maxFacts: opts.maxFacts });
   const userContent = buildMultimodalUserContent(user, args.spec?.attachments);
@@ -203,7 +204,7 @@ async function attempt(
         { role: 'system', content: system },
         { role: 'user', content: userContent },
       ],
-      { model: 'smart', temperature: 0.3, maxTokens: opts.maxTokens, signal: args.budget.signalFor(opts.limit) },
+      { model: 'smart', temperature: 0.3, requireComplete: true, signal: args.budget.signalFor(opts.limit) },
     );
   } catch (err) {
     const name = (err as { name?: string } | null)?.name;
@@ -228,6 +229,7 @@ export async function writeReport(args: {
   spec?: TaskSpec;
   budget: Budget;
   searchRan: boolean;
+  searchConnected?: boolean;
 }): Promise<{ report: WrittenReport; failure?: string }> {
   const { llm, facts, evidence, budget } = args;
   const nonSearchEvidence = getNonSearchEvidence(evidence);
@@ -238,12 +240,17 @@ export async function writeReport(args: {
   const limit = Math.min(SYNTH_MAX_MS, budget.remaining() - SYNTH_RESERVE_MS);
   if (limit < 8_000) return { report: fallback(), failure: 'не хватило времени на сведение моделью' };
 
-  const first = await attempt(args, { maxFacts: MAX_FACTS_IN_PROMPT, maxTokens: FIRST_MAX_TOKENS, limit });
+  const first = await attempt(args, { maxFacts: MAX_FACTS_IN_PROMPT, limit });
   if (first.report) return { report: first.report };
 
+  if (budget.remaining() >= SYNTH_RESERVE_MS + RETRY_MIN_MS + 600) {
+    const signal = budget.signalFor(1_500);
+    await delay(600, undefined, { signal }).catch(() => undefined);
+    if (signal.aborted) return { report: fallback(), failure: first.failure };
+  }
   const retryLimit = Math.min(SYNTH_MAX_MS, budget.remaining() - SYNTH_RESERVE_MS);
   if (retryLimit >= RETRY_MIN_MS) {
-    const second = await attempt(args, { maxFacts: RETRY_MAX_FACTS, maxTokens: RETRY_MAX_TOKENS, limit: retryLimit });
+    const second = await attempt(args, { maxFacts: RETRY_MAX_FACTS, limit: retryLimit });
     if (second.report) return { report: second.report };
     return { report: fallback(), failure: second.failure };
   }

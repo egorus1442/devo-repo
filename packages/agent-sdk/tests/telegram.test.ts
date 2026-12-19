@@ -6,7 +6,8 @@ import { AllowList, verifyInitData } from '../src/telegram/access.js';
 import { TelegramApi } from '../src/telegram/api.js';
 import { TelegramChannel } from '../src/telegram/bot.js';
 import { markdownToTelegram } from '../src/telegram/format.js';
-import { buildForm, historyView } from '../src/telegram/views.js';
+import { telegramSettings } from '../src/telegram/index.js';
+import { buildForm, historyView, questionView } from '../src/telegram/views.js';
 import type { AgentManifest, RunningAgent } from '../src/types.js';
 import { startTestAgent } from './helpers.js';
 
@@ -212,6 +213,14 @@ describe('Telegram-канал', () => {
 
     tg.click('go', cardId);
     const question = await until(() => sentWith('Какой регион?'), 'уточняющий вопрос');
+    const status = sentWith('Работаю');
+    if (status) expect(tg.calls.find((c) => c.method === 'deleteMessage' && c.body.message_id === status.id)).toBeDefined();
+    expect(question.body.reply_markup.inline_keyboard).toEqual([
+      [
+        { text: 'Европа', callback_data: 'qa:0' },
+        { text: 'Азия', callback_data: 'qa:1' },
+      ],
+    ]);
     tg.click('qa:1', cardMessageId(question));
 
     const result = await until(() => sentWith('Литий: обзор'), 'результат');
@@ -223,7 +232,72 @@ describe('Telegram-канал', () => {
     expect(doc.raw).toContain('filename="');
     expect(Buffer.from(doc.raw!, 'latin1').toString('utf8')).toContain('filename="Литий обзор.pdf"');
     expect(doc.raw).toContain('%PDF photo-bytes');
-    expect(tg.sent('sendDocument')).toHaveLength(1);
+    const docs = await until(() => (tg.sent('sendDocument').length === 2 ? tg.sent('sendDocument') : undefined), 'PDF и Markdown');
+    expect(Buffer.from(docs[1]!.raw!, 'latin1').toString('utf8')).toContain('filename="Литий обзор.md"');
+    expect(sentWith('Спасибо')).toBeUndefined();
+    expect(sentWith('Нужны уточнения')).toBeUndefined();
+  });
+
+  it('ответ не ушёл (сервис недоступен) — карточка вопроса возвращается с кнопками, повтор доходит', async () => {
+    agent = await startTestAgent(async (_input, ctx) => {
+      const reply = await ctx.askQuestions([{ id: 'answer', question: 'Всё верно?', options: ['Да', 'Нет'] }]);
+      return { summary: `ответ: ${reply.answers.answer}` };
+    }, manifest);
+    await startChannel();
+    tg.text('Тема');
+    const card = await until(() => sentWith('Новый запуск'), 'карточка');
+    tg.click('go', cardMessageId(card));
+    const question = await until(() => sentWith('Всё верно?'), 'вопрос');
+
+    const realFetch = globalThis.fetch;
+    let failed = false;
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (!failed && String(input).endsWith('/reply')) {
+        failed = true;
+        throw new TypeError('fetch failed');
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    try {
+      tg.click('qa:1', cardMessageId(question));
+      await until(() => sentWith('Не удалось отправить ответ'), 'сообщение о сбое');
+      const restored = tg.calls.filter((c) => c.method === 'editMessageText' && c.body.message_id === question.id).pop()!;
+      expect(restored.body.reply_markup.inline_keyboard.flat().map((b: { text: string }) => b.text)).toEqual(['Да', 'Нет']);
+
+      tg.click('qa:1', cardMessageId(question));
+      await until(() => sentWith('ответ: Нет'), 'результат после повтора');
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('черновик, выложенный до паузы, приходит перед вопросом всеми форматами и только один раз', async () => {
+    agent = await startTestAgent(async (_input, ctx) => {
+      await ctx.files.write('draft_v1.md', '# v1');
+      await ctx.files.write('draft_v1.docx', 'docx v1');
+      await ctx.files.write('draft_v1.pdf', '%PDF v1');
+      await ctx.files.write('changelog.md', '# changes');
+      await ctx.files.write('chat.json', '{}');
+      await ctx.askQuestions([{ id: 'answer', question: 'Всё верно?', options: ['Подтверждаю'] }]);
+      await ctx.askQuestions([{ id: 'answer', question: 'Точно?', options: ['Да'] }]);
+      return { summary: 'готово' };
+    }, manifest);
+    await startChannel();
+    tg.text('Тема');
+    const card = await until(() => sentWith('Новый запуск'), 'карточка');
+    tg.click('go', cardMessageId(card));
+
+    const first = await until(() => sentWith('Всё верно?'), 'первый вопрос');
+    const names = tg.sent('sendDocument').map((d) => /filename="([^"]+)"/.exec(Buffer.from(d.raw!, 'latin1').toString('utf8'))?.[1]);
+    expect(names).toEqual(['draft_v1.pdf', 'draft_v1.docx', 'draft_v1.md']);
+    expect(tg.sent('sendDocument').at(-1)!.id!).toBeLessThan(first.id!);
+    expect(first.body.reply_markup.inline_keyboard.flat().some((b: { web_app?: unknown }) => b.web_app)).toBe(true);
+    tg.click('qa:0', cardMessageId(first));
+
+    const second = await until(() => sentWith('Точно?'), 'второй вопрос');
+    tg.click('qa:0', cardMessageId(second));
+    await until(() => sentWith('готово'), 'результат');
+    expect(tg.sent('sendDocument')).toHaveLength(3);
   });
 
   it('история показывает запуски и открывает результат', async () => {
@@ -309,6 +383,11 @@ describe('подпись Mini App и список доступа', () => {
 });
 
 describe('оформление', () => {
+  it('адрес Mini App только https: с http кнопок нет, иначе Telegram отклоняет сообщение', () => {
+    expect(telegramSettings({ OFFICE_PUBLIC_URL: 'http://localhost:8080/office/tg/tz' }).appUrl).toBeUndefined();
+    expect(telegramSettings({ OFFICE_PUBLIC_URL: 'https://devo.example/office/tg/tz' }).appUrl).toBe('https://devo.example/office/tg/tz/');
+  });
+
   it('Markdown → HTML Telegram', () => {
     const html = markdownToTelegram('## Итог\n- **важно** и *курсив*\n- [ссылка](https://a.b/c?d=1)\n| A | B |\n|---|---|\n| 1 | 2 |\n<script>');
     expect(html).toBe('<b>Итог</b>\n• <b>важно</b> и <i>курсив</i>\n• <a href="https://a.b/c?d=1">ссылка</a>\nA · B\n1 · 2\n&lt;script&gt;');
@@ -334,5 +413,36 @@ describe('оформление', () => {
     expect(page.keyboard).toHaveLength(9);
     expect(page.keyboard!.at(-1)![0]!.callback_data).toBe('hp:1');
     expect(page.keyboard![0]![0]!.text).toContain('6 дек');
+  });
+
+  it('вопрос на паузе: шаг в заголовке, длинные варианты с номерами, без дублей пропуска, Mini App только при файлах', () => {
+    const run = {
+      id: 'run-1',
+      status: 'needs_input' as const,
+      progress: { percent: 40, text: 'Проверка черновика v1' },
+      output: null,
+      error: null,
+      input: {},
+      questions: [{ id: 'answer', question: 'Проверьте черновик. Всё верно?', options: ['Подтверждаю', 'Нужны правки, опишу их сообщением'] }],
+      questionPrompt: 'Черновик v1 готов.',
+      files: [] as string[],
+      createdAt: '2026-12-06T19:11:20.535Z',
+      updatedAt: '2026-12-06T19:14:20.535Z',
+    };
+    const session = { runId: run.id, index: 0, answers: {}, files: [] };
+    const appUrl = 'https://devo.example/office/tg/tz/';
+    const bare = questionView(run, session, appUrl);
+    expect(bare.html.split('\n')[0]).toBe('💬 <b>Проверка черновика v1</b>');
+    expect(bare.html).toContain('\nЧерновик v1 готов.\n');
+    expect(bare.html).toContain('\n1. Подтверждаю\n2. Нужны правки, опишу их сообщением\n');
+    expect(bare.keyboard!.map((row) => row.map((b) => b.text))).toEqual([['1. Подтверждаю'], ['2. Нужны правки, опишу их сообщением']]);
+    expect(questionView({ ...run, files: ['chat.json'] }, session, appUrl).keyboard!.flat().some((b) => b.web_app)).toBe(false);
+    const free = questionView({ ...run, questions: [{ id: 'answer', question: 'Что ещё?' }] }, session);
+    expect(free.keyboard).toEqual([[{ text: '⏭ Пропустить', callback_data: 'qs' }]]);
+    const echoed = questionView({ ...run, progress: { percent: 40, text: 'Черновик v1 готов.' } }, session);
+    expect(echoed.html.split('\n')[0]).toBe('💬 <b>Вопрос</b>');
+    const withDraft = questionView({ ...run, files: ['ТЗ_v1.md'] }, session, appUrl);
+    expect(withDraft.keyboard!.at(-1)![0]).toMatchObject({ web_app: { url: `${appUrl}ui/?run=run-1` } });
+    expect(questionView({ ...run, files: ['ТЗ_v1.md'] }, session).keyboard!.flat().some((b) => b.web_app)).toBe(false);
   });
 });

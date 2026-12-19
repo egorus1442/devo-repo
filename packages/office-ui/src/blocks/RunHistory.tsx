@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { cn } from '../lib/cn.js';
 import { RunStatusBadge } from './RunProgress.js';
 import type { RunView } from '../types.js';
@@ -9,8 +10,10 @@ export function RunHistory({
   runs,
   activeId,
   onSelect,
+  renderStatus,
 }: {
   runs: RunView[];
+  renderStatus?: (run: RunView) => ReactNode;
   activeId?: string | null;
   onSelect: (run: RunView) => void;
 }) {
@@ -28,7 +31,7 @@ export function RunHistory({
             )}
           >
             <span className="tabular-nums text-ink">{formatTime(run.createdAt)}</span>
-            <RunStatusBadge status={run.status} />
+            {renderStatus?.(run) ?? <RunStatusBadge status={run.status} />}
           </button>
         </li>
       ))}

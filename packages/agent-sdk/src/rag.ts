@@ -137,8 +137,9 @@ export function createRag(params: {
     try {
       res = await fetch(`${base}/runs/${encodeURIComponent(runId)}${subPath}`, {
         method,
+        // Fastify отвечает 400 на content-type: application/json без тела (DELETE).
         headers: {
-          'content-type': 'application/json',
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
           authorization: `Bearer ${token}`,
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),

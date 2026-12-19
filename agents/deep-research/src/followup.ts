@@ -86,7 +86,7 @@ export async function planFollowUp(args: {
       { role: 'system', content: system },
       { role: 'user', content: user },
     ],
-    { model: 'smart', temperature: 0.3, maxTokens: 2500, signal: budget.signalFor(FOLLOWUP_LIMIT_MS) },
+    { model: 'smart', temperature: 0.3, signal: budget.signalFor(FOLLOWUP_LIMIT_MS) },
   );
   if (!result.ok) return { questions: [], gaps: [], notes: [`Добор по пробелам пропущен: ${result.reason}.`] };
 

@@ -31,6 +31,8 @@ function toQuestionReply(input: MockReplyInput | undefined): QuestionReply {
 export function createTestContext(opts: {
   manifest?: Partial<AgentManifest>;
   inputFiles?: Record<string, Buffer | string>;
+  /** Папка прогона: передайте ту же, чтобы сымитировать перезапуск агента посреди прогона. */
+  runDir?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   /** Заготовленные ответы для последовательных вызовов `ctx.askQuestions(...)`. */
@@ -46,7 +48,7 @@ export function createTestContext(opts: {
   progressLog: Array<{ percent: number; text: string }>;
   askedQuestions: Array<{ questions: AgentQuestion[]; prompt?: string }>;
 } {
-  const runDir = mkdtempSync(path.join(os.tmpdir(), 'office-test-'));
+  const runDir = opts.runDir ?? mkdtempSync(path.join(os.tmpdir(), 'office-test-'));
   mkdirSync(path.join(runDir, 'input'), { recursive: true });
   mkdirSync(path.join(runDir, 'output'), { recursive: true });
   for (const [name, data] of Object.entries(opts.inputFiles ?? {})) writeFileSync(path.join(runDir, 'input', name), data);

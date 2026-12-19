@@ -41,6 +41,9 @@ function buildForm(manifest: AgentManifest, inputDir: string): FormData {
   const fileFields = Object.entries(manifest.input.properties)
     .filter(([, f]) => f.format === 'file')
     .map(([k]) => k);
+  const fileArrayFields = Object.entries(manifest.input.properties)
+    .filter(([, f]) => f.type === 'array' && f.items?.format === 'file')
+    .map(([k]) => k);
   const form = new FormData();
   const used = new Set<string>();
   const attach = (field: string, name: string) => {
@@ -50,7 +53,9 @@ function buildForm(manifest: AgentManifest, inputDir: string): FormData {
 
   for (const [key, value] of Object.entries(values)) {
     if (fileFields.includes(key) && typeof value === 'string' && files.includes(value)) attach(key, value);
-    else form.append(key, typeof value === 'string' ? value : JSON.stringify(value));
+    else if (fileArrayFields.includes(key) && Array.isArray(value) && value.every((v) => typeof v === 'string' && files.includes(v))) {
+      for (const name of value as string[]) attach(key, name);
+    } else form.append(key, typeof value === 'string' ? value : JSON.stringify(value));
   }
   const freeFields = fileFields.filter((f) => !(f in values));
   for (const name of files.filter((f) => !used.has(f))) {

@@ -10,7 +10,7 @@ export class LlmUnavailableError extends Error {
 const REQUEST_TIMEOUT_MS = 240_000;
 
 /** Клиент LLM-шлюза офиса: OpenAI-совместимый /v1/chat/completions с токеном агента. */
-export function createLlm(env: NodeJS.ProcessEnv = process.env): AgentLlm {
+export function createLlm(env: NodeJS.ProcessEnv = process.env, runId?: string): AgentLlm {
   const chatRaw = async (messages: ChatMessage[], opts: ChatOptions = {}): Promise<unknown> => {
     const base = env.OFFICE_LLM_URL?.replace(/\/+$/, '');
     if (!base) throw new LlmUnavailableError();
@@ -30,6 +30,7 @@ export function createLlm(env: NodeJS.ProcessEnv = process.env): AgentLlm {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          ...(runId ? { 'x-office-run': runId } : {}),
           authorization: `Bearer ${env.OFFICE_AGENT_TOKEN ?? ''}`,
         },
         body: JSON.stringify(body),
@@ -48,8 +49,14 @@ export function createLlm(env: NodeJS.ProcessEnv = process.env): AgentLlm {
     },
     chatRaw,
     async chat(messages, opts) {
-      const data = (await chatRaw(messages, opts)) as { choices?: Array<{ message?: { content?: unknown } }> };
-      const content = data.choices?.[0]?.message?.content;
+      const data = (await chatRaw(messages, opts)) as {
+        choices?: Array<{ finish_reason?: string; message?: { content?: unknown } }>;
+      };
+      const choice = data.choices?.[0];
+      if (opts?.requireComplete && ['length', 'max_tokens'].includes(choice?.finish_reason ?? '')) {
+        throw new Error('Модель прервала ответ по лимиту токенов');
+      }
+      const content = choice?.message?.content;
       if (typeof content !== 'string') throw new Error('LLM-шлюз вернул ответ без текста');
       return content;
     },

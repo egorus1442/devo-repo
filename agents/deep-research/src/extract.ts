@@ -98,7 +98,7 @@ export async function extractFacts(
       { role: 'system', content: system },
       { role: 'user', content: user },
     ],
-    { model: 'fast', temperature: 0, maxTokens: 3000, retries: 1, signal: budget.signalFor(EXTRACT_CALL_LIMIT_MS) },
+    { model: 'fast', temperature: 0, retries: 1, signal: budget.signalFor(EXTRACT_CALL_LIMIT_MS) },
   );
   if (!result.ok) return { facts: snippetFacts(questionIndex, sources), usedModel: false, failure: result.reason };
 

@@ -143,7 +143,6 @@ export function startedView(form: FormModel, draft: Draft): View {
 }
 
 export function progressView(run: RunView): View {
-  if (run.status === 'needs_input') return { html: '⏸ <b>Нужны уточнения</b> — ответьте на вопросы ниже.' };
   const text = run.progress.text?.trim();
   return {
     html: [`⏳ <b>Работаю</b>`, `<code>${progressBar(run.progress.percent)}</code>`, text ? `<i>${escapeHtml(truncate(text, 300))}</i>` : '']
@@ -164,27 +163,51 @@ export function failedView(run: RunView): View {
   };
 }
 
-export function questionView(run: RunView, session: QuestionSession): View {
+/** Длиннее — вариант не влезает в кнопку: варианты нумеруются в тексте, на кнопках номер и начало. */
+const LONG_OPTION = 30;
+
+/** Файлы, которые стоит открыть в Mini App: служебные JSON (лента чата, output.json) не в счёт. */
+export function hasVisibleFiles(run: RunView): boolean {
+  return run.files.some((f) => !f.toLowerCase().endsWith('.json'));
+}
+
+/**
+ * Карточка вопроса. Один вопрос — заголовком служит текущий шаг прогона (`progress.text`),
+ * несколько — «Вопрос i из n». `appUrl` — Mini App: файлы, выложенные до паузы, можно открыть до ответа.
+ */
+export function questionView(run: RunView, session: QuestionSession, appUrl?: string): View {
   const questions = run.questions ?? [];
   const q = questions[session.index]!;
-  const lines = [`❓ <b>Уточнение</b> · ${session.index + 1} из ${questions.length}`];
-  if (session.index === 0 && run.questionPrompt) lines.push(`<i>${escapeHtml(truncate(run.questionPrompt, 600))}</i>`);
+  const single = questions.length === 1;
+  const step = run.progress.text?.trim() ?? '';
+  // Шаг — короткая подпись; длинный текст или повтор реплики заголовком не годятся.
+  const usable = step.length > 0 && step.length <= 80 && !run.questionPrompt?.includes(step);
+  const header = single ? (usable ? escapeHtml(step) : 'Вопрос') : `Вопрос ${session.index + 1} из ${questions.length}`;
+  const lines = [`💬 <b>${header}</b>`];
+  if (session.index === 0 && run.questionPrompt) lines.push('', escapeHtml(truncate(run.questionPrompt, 900)));
   lines.push('', `<b>${escapeHtml(q.question)}</b>`);
   if (q.hint) lines.push(`<i>${escapeHtml(q.hint)}</i>`);
-  lines.push('', q.options?.length ? 'Выберите вариант или ответьте сообщением.' : 'Ответьте сообщением.');
+  const options = q.options ?? [];
+  const numbered = options.some((o) => o.length > LONG_OPTION);
+  if (numbered) lines.push('', ...options.map((o, i) => `${i + 1}. ${escapeHtml(o)}`));
+  lines.push('', `<i>${options.length ? 'Нажмите вариант или напишите свой ответ.' : 'Напишите ответ сообщением.'}</i>`);
 
   const keyboard: InlineKeyboard = [];
-  const options = (q.options ?? []).map((opt, i) => ({ text: opt, callback_data: `qa:${i}` }));
-  const short = options.every((o) => o.text.length <= 18);
-  for (let i = 0; i < options.length; i += short ? 2 : 1) keyboard.push(options.slice(i, i + (short ? 2 : 1)));
-  if (!q.required) keyboard.push([{ text: 'Пропустить вопрос', callback_data: 'qs' }]);
-  if (!questions.some((x) => x.required)) keyboard.push([{ text: '⏭ Продолжить с тем, что есть', callback_data: 'qk' }]);
+  const buttons = options.map((opt, i) => ({ text: numbered ? `${i + 1}. ${truncate(opt, 34)}` : opt, callback_data: `qa:${i}` }));
+  const perRow = !numbered && options.every((o) => o.length <= 18) ? 2 : 1;
+  for (let i = 0; i < buttons.length; i += perRow) keyboard.push(buttons.slice(i, i + perRow));
+  // У одиночного вопроса с вариантами пропуск дублирует варианты агента («Не знаю» и т. п.).
+  if (!single && !q.required) keyboard.push([{ text: 'Пропустить вопрос', callback_data: 'qs' }]);
+  if (!single && !questions.some((x) => x.required)) keyboard.push([{ text: '⏭ Продолжить с тем, что есть', callback_data: 'qk' }]);
+  if (single && !q.required && options.length === 0) keyboard.push([{ text: '⏭ Пропустить', callback_data: 'qs' }]);
+  if (appUrl && hasVisibleFiles(run)) keyboard.push([{ text: '📖 Открыть полностью', web_app: { url: `${appUrl}ui/?run=${run.id}` } }]);
   return { html: lines.join('\n'), keyboard };
 }
 
+/** Отвеченная карточка сворачивается до вопроса и ответа: история диалога без кнопок. */
 export function answeredView(question: AgentQuestion, answer: string | undefined): View {
   return {
-    html: `❓ <b>${escapeHtml(question.question)}</b>\n${answer ? `✓ ${escapeHtml(truncate(answer, 500))}` : '— пропущено'}`,
+    html: `💬 ${escapeHtml(truncate(question.question, 400))}\n${answer ? `<b>✓ ${escapeHtml(truncate(answer, 500))}</b>` : '<i>— пропущено</i>'}`,
   };
 }
 
@@ -203,8 +226,19 @@ export function resultParts(manifest: AgentManifest, run: RunView): { title?: st
     .filter((k) => props[k]!.format === 'file' && typeof output[k] === 'string')
     .map((k) => output[k] as string)
     .filter((name) => run.files.includes(name));
-  const pdfs = declared.filter((f) => f.toLowerCase().endsWith('.pdf'));
-  return { title, text, files: pdfs.length > 0 ? pdfs : declared };
+  return { title, text, files: sortDocuments(declared) };
+}
+
+/** PDF первым: его Telegram показывает с превью. Остальные расширения — в порядке манифеста. */
+const FILE_ORDER = ['pdf', 'docx', 'md'];
+export const DOC_EXTS = FILE_ORDER.map((e) => `.${e}`);
+
+export function sortDocuments(files: string[]): string[] {
+  const order = (f: string) => {
+    const i = FILE_ORDER.indexOf(f.toLowerCase().split('.').pop() ?? '');
+    return i < 0 ? FILE_ORDER.length : i;
+  };
+  return [...files].sort((a, b) => order(a) - order(b));
 }
 
 export function resultView(manifest: AgentManifest, run: RunView, appUrl?: string): View {

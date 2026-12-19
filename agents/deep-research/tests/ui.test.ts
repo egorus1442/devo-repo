@@ -62,6 +62,21 @@ const render = (run: RunView) =>
   );
 
 describe('экран результата и уточняющих вопросов', () => {
+  it('показывает статус частичного отчёта, сохраняя заголовок и скачивание', () => {
+    const html = render(runView({ output: { ...runView().output, reportStatus: 'partial' } }));
+    expect(html).toContain('Частично');
+    expect(html).toContain('Скачать PDF');
+    expect(html).toContain('Блок телеметрии');
+  });
+
+  it('для старого пустого отчёта показывает полную тему как текст', () => {
+    const html = render(runView({ input: { topic: 'Тема <книги> и библиотеки' },
+      output: { title: 'Тема…', markdown: '# Тема…\n\nТекст', summary: 'Поиск не выполнялся: поисковый сервис не подключён.' } }));
+    expect(html).toContain('Нет данных');
+    expect(html).toContain('Тема &lt;книги&gt; и библиотеки');
+    expect(html).not.toContain('Тема…');
+  });
+
   it('«Новый запуск» стоит первым элементом, раньше заголовка отчёта и ссылок на скачивание', () => {
     const html = render(runView());
     const button = html.indexOf('Новый запуск');
